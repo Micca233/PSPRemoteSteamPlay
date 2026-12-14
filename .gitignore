@@ -1,0 +1,15 @@
+build/
+dist/
+artifacts/
+bin/
+obj/
+.vs/
+TestResults/
+__pycache__/
+*.user
+*.suo
+# Design, protocol and reverse-engineering notes stay local; only user-facing docs are published.
+docs/*
+!docs/CHANGELOG.md
+!docs/07-user-guide.md
+!docs/10-self-hosted.md

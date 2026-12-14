@@ -1,0 +1,130 @@
+This is AI slop toy, use by your own risk.
+
+# PSPRemoteSteamPlay
+
+[English](#english) | [中文](#中文)
+
+## English
+
+Play your PC's Steam games on a PSP, using the PSP's own built-in **Remote Play**.
+
+A small Windows program pretends to be a PS3. The PSP connects to it like it would to a PS3, and you see and control your PC. The PSP needs no streaming app: its firmware decodes the video. You run a tiny pairing program on the PSP once, and that's all.
+
+### What it does
+
+- Streams your desktop or Steam Big Picture to the PSP (H.264 + AAC).
+- PSP buttons become a virtual DualShock 4 or Xbox 360 controller (ViGEmBus).
+- Optional virtual monitor with the PSP's aspect ratio, so your own screens are left alone.
+- Optional virtual speaker, so the sound plays only on the PSP.
+- At home: "Via Private Network". Away (PSP Go 6.60 + ARK-5 only): "Via Internet".
+- Chinese and English interface (**Other → Language**).
+
+### You need
+
+- PSP 1000/2000/3000 or PSP Go, firmware 6.60 / 6.61, custom firmware (runs homebrew).
+- Windows 10/11 64-bit with Steam.
+- 2.4 GHz Wi-Fi the PSP can join (WPA2 needs ARK's wpa2psp plugin).
+
+### Quick start
+
+1. Download the zip from [Releases](../../releases), unzip, run `PspRemoteHost.exe`. Accept the ViGEmBus and firewall prompts.
+2. Connect the PSP by USB, click **Export PSP pairing files…** and pick the PSP's drive.
+3. On the PSP: **Game → Memory Stick** (PSP Go: **System Storage**) → **PSP Remote Pair**, press ✕ until it says `VERIFY OK`.
+4. On the PSP: **Remote Play → Via Private Network**, pick your home Wi-Fi.
+
+Closing the window keeps the program in the tray; quit from the tray menu. Full guides (Chinese): [user guide](docs/07-user-guide.md), [own server setup](docs/10-self-hosted.md).
+
+### Playing away from home (PSP Go 6.60 + ARK-5)
+
+Pick one way on the **Internet** page, then restart the PSP (or the VSH) and use **Remote Play → Via Internet**. No PSN account needed.
+
+- **Tailscale Funnel** (easiest): install and sign in to Tailscale on the PC, connect the PSP Go by USB, click **One-click setup and import to PSP**. Traffic goes through Tailscale's relay, so expect ~0.15–0.2 s extra round trip.
+- **Own server / port forwarding**: forward a public TCP port, unchanged, to the PC's local port (default `19295`). Fill in public address, public port and local port, click **Save and import to PSP**. The PC does its own TLS with a self-signed certificate the PSP pins, so the server in between can't read or fake anything.
+  - Router with a real public IPv4: forward TCP e.g. `29293` → PC `19295`; allow the firewall prompt.
+  - Cloud server with [frp](https://github.com/fatedier/frp): `frps.toml` = `bindPort = 7000` + `auth.token`; PC `frpc.toml` with a `type = "tcp"` proxy `localIP = "127.0.0.1"`, `localPort = 19295`, `remotePort = 29293`. Decline the firewall prompt.
+  - SSH: set `GatewayPorts clientspecified` on the server, then on the PC `ssh -N -R 0.0.0.0:29293:127.0.0.1:19295 user@server`.
+  - Tunnel services: use a **TCP** tunnel to `127.0.0.1:19295`, never HTTP/HTTPS.
+  - Check from another network: `Test-NetConnection <address> -Port <port>`. Never forward port 9293 itself.
+
+### Troubleshooting
+
+Run **Other → Run self-test** first. For a bug report, use **Other → Export diagnostics** (the pairing key is removed) and attach it to an issue. On the PSP, `seplugins/premo_direct/wan-status.txt` shows what the Via Internet plugin did.
+
+### Building
+
+- Host: `dotnet build host/PspRemote.sln -c Release` (.NET 8 SDK). Tests: set `PSPREMOTE_FFMPEG` to an ffmpeg with `ddagrab`/`libx264`, then `dotnet test host/PspRemote.sln -c Release`.
+- PSP parts (pairing app, plugins): `tools/setup-wsl.ps1` once (WSL Ubuntu 24.04 + pspdev), then `tools/build-psp.ps1`.
+- Release zip: `tools/package.ps1` (downloads ffmpeg, ViGEmBus, SudoVDA).
+
+### Known limits
+
+- Latency depends heavily on Wi-Fi; the PSP's Wi-Fi is old and slow. If sound stutters, pick a buffered preset in the PSP's Remote Play settings.
+- Via Internet is tested only on a PSP Go 6.60 with ARK-5; the own-server mode is not yet tested on a real PSP.
+- Not affiliated with Sony or Valve.
+
+## 中文
+
+用 PSP 自带的**远程遥控**玩电脑上的 Steam 游戏。
+
+电脑上运行一个小程序，冒充一台 PS3。PSP 像连 PS3 一样连上它，就能看到并操作电脑。PSP 上不用装串流软件，画面由系统固件解码；只需要运行一次配对小程序。
+
+### 能做什么
+
+- 把桌面或 Steam 大屏幕模式串流到 PSP（H.264 + AAC）。
+- PSP 的按键变成虚拟 DualShock 4 或 Xbox 360 手柄（ViGEmBus）。
+- 可选虚拟显示器：比例和 PSP 屏幕一样，你自己的显示器不受影响。
+- 可选虚拟扬声器：声音只在 PSP 上播放。
+- 在家用「经由私人网络连接」；在外面（仅 PSP Go 6.60 + ARK-5）用「经由互联网连接」。
+- 界面支持中文和英文（「其它 → 界面语言」）。
+
+### 需要
+
+- PSP 1000/2000/3000 或 PSP Go，系统 6.60 / 6.61，已装 CFW（能运行自制程序）。
+- Windows 10/11 64 位，装有 Steam。
+- PSP 能连上的 2.4 GHz Wi-Fi（WPA2 需要 ARK 自带的 wpa2psp 插件）。
+
+### 快速开始
+
+1. 从 [Releases](../../releases) 下载 zip，解压，运行 `PspRemoteHost.exe`，同意 ViGEmBus 和防火墙的提示。
+2. PSP 用 USB 连电脑，点「导出 PSP 配对文件…」，选 PSP 的盘符。
+3. PSP 上「游戏 → Memory Stick」（PSP Go 是「主机内存」）→ **PSP Remote Pair**，按 ✕，看到 `VERIFY OK`。
+4. PSP 上「远程遥控 → 经由私人网络连接」，选家里的 Wi-Fi。
+
+关掉窗口程序会留在托盘里；要退出用托盘菜单。详细说明：[使用说明](docs/07-user-guide.md)、[自己的服务器配置教程](docs/10-self-hosted.md)。
+
+### 在外面玩（PSP Go 6.60 + ARK-5）
+
+在「经由互联网」页选一种方式，然后重启 PSP（或重启 VSH），用「远程遥控 → 经由互联网连接」。不需要 PSN 账号。
+
+- **Tailscale Funnel**（最省事）：电脑装好并登录 Tailscale，PSP Go 用 USB 连上，点「一键设置并导入到 PSP」。数据经 Tailscale 中继，一个来回多 0.15–0.2 秒左右。
+- **自己的服务器 / 端口转发**：把一个公网 TCP 端口原样转发到电脑的本机端口（默认 `19295`），填公网地址、公网端口、本机端口，点「保存并导入到 PSP」。加密由电脑自己做，PSP 只认这台电脑的自签证书，中间的服务器看不到也冒充不了。
+  - 家里有真公网 IPv4：路由器把 TCP（例如 `29293`）转发到电脑的 `19295`；防火墙提示选放行。
+  - 云服务器 + [frp](https://github.com/fatedier/frp)：`frps.toml` 写 `bindPort = 7000` 和 `auth.token`；电脑的 `frpc.toml` 配一个 `type = "tcp"` 的代理，`localIP = "127.0.0.1"`、`localPort = 19295`、`remotePort = 29293`。防火墙提示选取消。
+  - SSH：服务器设 `GatewayPorts clientspecified`，电脑上运行 `ssh -N -R 0.0.0.0:29293:127.0.0.1:19295 用户名@服务器`。
+  - 内网穿透服务：选 **TCP** 隧道到 `127.0.0.1:19295`，不要选 HTTP/HTTPS。
+  - 在另一个网络里用 `Test-NetConnection 地址 -Port 端口` 检查。不要把 9293 端口本身转发出去。
+
+### 出问题
+
+先点「其它 → 运行自检」。报告问题时用「其它 → 导出诊断包」（已去掉配对密钥），附在 Issue 里。PSP 上的 `seplugins/premo_direct/wan-status.txt` 记录了经由互联网插件做了什么。
+
+### 构建
+
+- 电脑端：`dotnet build host/PspRemote.sln -c Release`（.NET 8 SDK）。测试：把 `PSPREMOTE_FFMPEG` 指向带 `ddagrab`/`libx264` 的 ffmpeg，再 `dotnet test host/PspRemote.sln -c Release`。
+- PSP 端（配对程序、插件）：先运行一次 `tools/setup-wsl.ps1`（WSL Ubuntu 24.04 + pspdev），再 `tools/build-psp.ps1`。
+- 发布包：`tools/package.ps1`（会下载 ffmpeg、ViGEmBus、SudoVDA）。
+
+### 已知限制
+
+- 延迟很依赖 Wi-Fi，PSP 的无线网卡又老又慢。声音断续时，在 PSP 的远程遥控设定里选带缓冲的档。
+- 经由互联网只在 PSP Go 6.60 + ARK-5 上测过；自己的服务器方式还没在 PSP 实机上测过。
+- 与索尼、Valve 无关。
+
+## Credits
+
+- Protocol logic ported from [Open-RP](https://github.com/shoobyban/open-rp) (GPLv2+); PS3-side research from [PsOldRemotePlay](https://github.com/dsdmsa/PsOldRemotePlay).
+- [SudoVDA](https://github.com/SudoMaker/SudoVDA) virtual display driver (from the [Apollo](https://github.com/ClassicOldSong/Apollo) installer), [ViGEmBus](https://github.com/nefarius/ViGEmBus), [FFmpeg](https://ffmpeg.org), [NAudio](https://github.com/naudio/NAudio), [Mbed TLS](https://github.com/Mbed-TLS/mbedtls), [pspdev](https://github.com/pspdev).
+
+## License
+
+[GPL-2.0-or-later](LICENSE) · [Changelog](docs/CHANGELOG.md)

@@ -1,0 +1,300 @@
+#include <pspkernel.h>
+#include <pspsysmem_kernel.h>
+#include <pspcrypt.h>
+#include <systemctrl.h>
+#include <stdint.h>
+#include <string.h>
+
+PSP_MODULE_INFO("PremoDirect660Go", PSP_MODULE_KERNEL, 0, 1);
+
+#define DIR "ef0:/seplugins/premo_direct/"
+#define PREMO_MODULE "premo_plugin_module"
+/* WAN mode (docs/09-wan.md): wan.txt present. The Internet route then goes to this PSP itself (127.0.0.1; premo_wan.prx
+ * moves it to the PSP's own Wi-Fi address when loopback is not delivered), where premo_wan.prx answers and carries
+ * Remote Play over TLS to the PC's Tailscale Funnel name. */
+#define WAN_CONFIG DIR "wan.txt"
+#define WAN_BRIDGE DIR "premo_wan.prx"
+#define WAN_MODULE "PremoWan660Go"
+extern const char route_start[], route_direct[], route_home[], route_discovery[],
+    route_private_fn[], route_find_fn[], route_selected[], route_searches[], route_host[], route_end[];
+static STMOD_HANDLER previous;
+/* Retain one allocation across premo unload/reload. No module_stop export:
+ * the start-handler chain and the user block live until VSH restarts. */
+static char *user_block;
+
+static void status(const char *msg)
+{
+    SceUID fd = sceIoOpen(DIR "status.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0666);
+    if (fd >= 0) {
+        sceIoWrite(fd, msg, strlen(msg));
+        sceIoClose(fd);
+    }
+}
+
+static void status_code(const char *msg, int code)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    char buf[192];
+    size_t n = strlen(msg);
+    if (n > sizeof(buf) - 16) n = sizeof(buf) - 16;
+    memcpy(buf, msg, n);
+    memcpy(buf + n, " (0x", 4);
+    n += 4;
+    for (int shift = 28; shift >= 0; shift -= 4) buf[n++] = digits[((unsigned)code >> shift) & 15];
+    buf[n++] = ')';
+    buf[n++] = '\n';
+    buf[n] = 0;
+    status(buf);
+}
+
+static int file_exists(const char *path)
+{
+    SceIoStat st;
+    return sceIoGetstat(path, &st) >= 0;
+}
+
+/* 0 none, 1 being loaded, 2 loaded, 3 being unloaded. Only the start handler moves it from 0 or 2. */
+static volatile int bridge_state;
+static int wan_route;
+
+/* 96 lowercase hex digits of KIRK hardware random output (the PRNG ARK's sctrlKernelRand uses). */
+static int kirk_seed(char hex[97])
+{
+    static unsigned char block[20] __attribute__((aligned(64)));
+    static const char digits[] = "0123456789abcdef";
+    unsigned char seed[48], prev[20];
+    int got = 0, ret = 0;
+    memset(prev, 0, sizeof(prev));
+    while (got < 48) {
+        ret = sceUtilsBufferCopyWithRange(block, sizeof(block), NULL, 0, KIRK_CMD_PRNG);
+        if (ret != 0) break;
+        if (!memcmp(block, prev, sizeof(block))) { /* all zero, or the generator repeated itself */
+            ret = -1;
+            break;
+        }
+        memcpy(prev, block, sizeof(block));
+        int k = 48 - got < 20 ? 48 - got : 20;
+        memcpy(seed + got, block, k);
+        got += k;
+    }
+    if (got == 48) {
+        for (int i = 0; i < 48; i++) {
+            hex[2 * i] = digits[seed[i] >> 4];
+            hex[2 * i + 1] = digits[seed[i] & 15];
+        }
+        hex[96] = 0;
+    }
+    memset(seed, 0, sizeof(seed));
+    memset(prev, 0, sizeof(prev));
+    memset(block, 0, sizeof(block));
+    return got == 48 ? 0 : (ret ? ret : -1);
+}
+
+static int stop_bridge(void)
+{
+    SceModule *old = sceKernelFindModuleByName(WAN_MODULE);
+    if (!old) return 0;
+    int st = 0, r = sceKernelStopModule(old->modid, 0, NULL, &st, NULL);
+    if (r >= 0) r = sceKernelUnloadModule(old->modid);
+    return r < 0 ? r : 0;
+}
+
+/* Runs on its own thread: the start handler cannot load modules while the module manager is busy with PREMO. */
+static int wan_loader(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    char arg[2 * 48 + 1 + 8 + 1]; /* seed hex, ':', route block address (bridge_route in psp/wan/bridge.h) */
+    int r = stop_bridge();
+    if (r < 0) {
+        status_code("Internet route -> WAN bridge; the previous bridge would not stop", r);
+        bridge_state = 2;
+        goto out;
+    }
+    if ((r = kirk_seed(arg)) != 0) {
+        status_code("Internet route -> WAN bridge; no hardware random numbers, bridge not started", r);
+        bridge_state = 0;
+        goto out;
+    }
+    SceKernelLMOption opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.size = sizeof(opt);
+    opt.mpidtext = opt.mpiddata = PSP_MEMORY_PARTITION_USER;
+    opt.access = 1;
+    static const char digits[] = "0123456789abcdef";
+    arg[96] = ':';
+    for (int i = 0; i < 8; i++) arg[97 + i] = digits[((uintptr_t)user_block >> (28 - 4 * i)) & 15];
+    arg[105] = 0;
+    SceUID mod = sceKernelLoadModule(WAN_BRIDGE, 0, &opt);
+    if (mod < 0) {
+        memset(arg, 0, sizeof(arg));
+        status_code("Internet route -> WAN bridge; cannot load premo_wan.prx", mod);
+        bridge_state = 0;
+        goto out;
+    }
+    int st = 0;
+    r = sceKernelStartModule(mod, sizeof(arg), arg, &st, NULL);
+    memset(arg, 0, sizeof(arg));
+    if (r < 0) {
+        sceKernelUnloadModule(mod);
+        status_code("Internet route -> WAN bridge; premo_wan.prx did not start", r);
+        bridge_state = 0;
+        goto out;
+    }
+    bridge_state = 2;
+    status("Internet route -> WAN bridge started. Its progress: wan-status.txt\n");
+out:
+    sceKernelExitDeleteThread(0);
+    return 0;
+}
+
+/* Remote Play has gone: give the bridge's memory back to the XMB. */
+static int wan_unloader(SceSize args, void *argp)
+{
+    (void)args;
+    (void)argp;
+    bridge_state = stop_bridge() < 0 ? 2 : 0;
+    sceKernelExitDeleteThread(0);
+    return 0;
+}
+
+static void run_thread(const char *name, SceKernelThreadEntry entry, int next_state)
+{
+    bridge_state = next_state;
+    SceUID th = sceKernelCreateThread(name, entry, 0x30, 0x4000, 0, NULL);
+    if (th < 0 || sceKernelStartThread(th, 0, NULL) < 0) {
+        bridge_state = next_state == 1 ? 0 : 2;
+        status_code("WAN bridge thread failed", th);
+    }
+}
+
+/* Canonical decimal only: the firmware uses inet_addr, which can interpret
+ * leading zeros as octal. The first test build only accepts private IPv4. */
+static int read_host(char host[16])
+{
+    char buf[32];
+    SceUID fd = sceIoOpen(DIR "host.txt", PSP_O_RDONLY, 0);
+    if (fd < 0) return 0;
+    int n = sceIoRead(fd, buf, sizeof(buf));
+    sceIoClose(fd);
+    if (n < 1 || n == sizeof(buf)) return 0;
+    while (n && (buf[n-1] == '\r' || buf[n-1] == '\n')) --n;
+    if (n < 7 || n > 15) return 0;
+    int octets[4], pos = 0;
+    for (int i = 0; i < 4; ++i) {
+        int start = pos, v = 0;
+        while (pos < n && buf[pos] >= '0' && buf[pos] <= '9') {
+            v = v * 10 + buf[pos++] - '0';
+            if (v > 255) return 0;
+        }
+        if (pos == start || (pos-start > 1 && buf[start] == '0')) return 0;
+        octets[i] = v;
+        if (i < 3 && (pos == n || buf[pos++] != '.')) return 0;
+    }
+    if (pos != n || !(octets[0] == 10 || (octets[0] == 192 && octets[1] == 168) ||
+                      (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31))) return 0;
+    memcpy(host, buf, n);
+    host[n] = 0;
+    return 1;
+}
+
+static unsigned jal(uintptr_t dest) { return 0x0c000000u | ((dest >> 2) & 0x03ffffffu); }
+static size_t offset(const char *label) { return (uintptr_t)label - (uintptr_t)route_start; }
+
+/* Stock 05g 6.60 module, SHA-256 c650d6a63f3d986b5a746fcb60b29a9d21abfe051f391279649e0cd31b22f0b4.
+ * Match the relocated calls AND delay slots before writing any of them. */
+static const struct { unsigned site, target, delay; const char *replacement; } sites[] = {
+    {0x4a40, 0x99dc, 0,          route_direct}, /* in-app menu index 0: via Internet */
+    {0x4a64, 0x99fc, 0x02202021, route_home},   /* in-app menu index 1: via private network */
+    {0x0a38, 0x99dc, 0x02202021, route_direct}, /* started from the XMB with action 3: via Internet */
+    {0x0a4c, 0x99fc, 0x02202021, route_home},   /* started from the XMB with action 2: via private network */
+    {0xa090, 0x26cfc, 0,         route_discovery},
+};
+
+/* Single instructions changed besides the calls. After action 3 the start code goes on to UI state 11 (the PSN
+ * sign-in of the Internet flow); action 2 goes on to state 1. Action 3 now runs the private flow, so it takes state 1
+ * too: the delay slot of "j loc_9F8" at 0xa44, li $a1, 0xB -> li $a1, 1. */
+static const struct { unsigned site, expect, replace; } words[] = {
+    {0x0a48, 0x2405000b, 0x24050001},
+};
+
+static const char *install_route(const SceModule *m)
+{
+    uintptr_t base = m->text_addr;
+    if (m->text_size < 0x2716c || (base >> 28) != 0 ||
+        *(const unsigned *)(base+0x4a38) != 0x1440000a ||
+        *(const unsigned *)(base+0x99fc) != 0x24850390 ||
+        *(const unsigned *)(base+0x26cfc) != 0x27bdffd0) return "Unsupported PREMO image; unchanged.\n";
+    for (unsigned i = 0; i < sizeof(sites)/sizeof(*sites); ++i) {
+        const unsigned *p = (const unsigned *)(base + sites[i].site);
+        if (p[0] != jal(base + sites[i].target) || p[1] != sites[i].delay)
+            return "PREMO call signature mismatch; unchanged.\n";
+    }
+    for (unsigned i = 0; i < sizeof(words)/sizeof(*words); ++i)
+        if (*(const unsigned *)(base + words[i].site) != words[i].expect)
+            return "PREMO instruction mismatch; unchanged.\n";
+    if (offset(route_selected) != 8 || offset(route_searches) != 12 || offset(route_host) != 16)
+        return "Route layout differs from premo_wan.prx's; unchanged.\n";
+    char host[16] = {0};
+    int wan = file_exists(WAN_CONFIG);
+    if (wan) memcpy(host, "127.0.0.1", 10);
+    else if (!read_host(host)) return "Missing/invalid ef0 host.txt (and no wan.txt); unchanged.\n";
+    size_t size = offset(route_end);
+    if (!user_block) {
+        SceUID id = sceKernelAllocPartitionMemory(PSP_MEMORY_PARTITION_USER, "PremoRoute", PSP_SMEM_Low, size, NULL);
+        if (id < 0) return "No user memory; unchanged.\n";
+        char *block = sceKernelGetBlockHeadAddr(id);
+        if (!block || (((uintptr_t)block ^ base) >> 28)) {
+            sceKernelFreePartitionMemory(id);
+            return "User block outside jump range; unchanged.\n";
+        }
+        user_block = block;
+    }
+    memcpy(user_block, route_start, size);
+    *(unsigned *)(user_block + offset(route_private_fn)) = base + 0x99fc;
+    *(unsigned *)(user_block + offset(route_find_fn)) = base + 0x26cfc;
+    memcpy(user_block + offset(route_host), host, sizeof(host));
+    sceKernelDcacheWritebackInvalidateRange(user_block, size);
+    sceKernelIcacheInvalidateRange(user_block, size);
+    for (unsigned i = 0; i < sizeof(sites)/sizeof(*sites); ++i) {
+        unsigned *site = (unsigned *)(base + sites[i].site);
+        *site = jal((uintptr_t)user_block + offset(sites[i].replacement));
+        sceKernelDcacheWritebackInvalidateRange(site, sizeof(*site));
+        sceKernelIcacheInvalidateRange(site, sizeof(*site));
+    }
+    for (unsigned i = 0; i < sizeof(words)/sizeof(*words); ++i) {
+        unsigned *site = (unsigned *)(base + words[i].site);
+        *site = words[i].replace;
+        sceKernelDcacheWritebackInvalidateRange(site, sizeof(*site));
+        sceKernelIcacheInvalidateRange(site, sizeof(*site));
+    }
+    wan_route = wan;
+    return wan ? "Internet route -> this PSP (WAN bridge; starts at 127.0.0.1, see wan-status.txt); private route unchanged.\n"
+               : "Direct route installed. Select Internet; private route unchanged.\n";
+}
+
+static int on_start(SceModule *mod)
+{
+    int result = previous ? previous(mod) : 0;
+    if (result < 0) return result;
+    if (!strcmp(mod->modname, PREMO_MODULE)) {
+        wan_route = 0;
+        status(install_route(mod));
+        if (wan_route && bridge_state != 1 && bridge_state != 3) run_thread("PremoWanLoader", wan_loader, 1);
+    } else if (bridge_state == 2 && !sceKernelFindModuleByName(PREMO_MODULE)) {
+        run_thread("PremoWanUnloader", wan_unloader, 3);
+    }
+    return result;
+}
+
+int module_start(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    if (sceKernelGetModel() != PSP_GO || sceKernelDevkitVersion() != 0x06060010) {
+        status("Requires PSP Go (05g), firmware 6.60; unchanged.\n");
+        return 0;
+    }
+    previous = sctrlHENSetStartModuleHandler(on_start);
+    status("Waiting for Remote Play.\n");
+    return 0;
+}
