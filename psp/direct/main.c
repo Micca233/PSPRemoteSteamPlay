@@ -273,13 +273,48 @@ static const char *install_route(const SceModule *m)
                : "Direct route installed. Select Internet; private route unchanged.\n";
 }
 
+/* The pad connection: sub_242D4 calls sceHttpEnableNagle (NID 0xCC920C12, the import stub at 0x2a768) before the
+ * first state goes out. With Nagle on, a state is held back while the one before it is unacknowledged, so a release
+ * waits for the acknowledgement of its press, and changes made meanwhile leave together. The call is replaced by
+ * "move $v0, $zero", the success value the code after it checks. */
+#define NAGLE_SITE 0x242ec
+#define NAGLE_STUB 0x2a768
+#define MOVE_V0_ZERO 0x00001021u
+
+static const char *disable_pad_nagle(const SceModule *m)
+{
+    uintptr_t base = m->text_addr;
+    if (m->text_size < NAGLE_STUB + 8 || (base >> 28) != 0) return "Pad: unsupported PREMO image; Nagle unchanged.\n";
+    unsigned *site = (unsigned *)(base + NAGLE_SITE);
+    if (site[0] == MOVE_V0_ZERO) return "Pad: Nagle already off.\n";
+    if (site[0] != jal(base + NAGLE_STUB) || site[1] != 0x8c840004 /* lw $a0, 4($a0) */)
+        return "Pad: sceHttpEnableNagle call not found; Nagle unchanged.\n";
+    site[0] = MOVE_V0_ZERO;
+    sceKernelDcacheWritebackInvalidateRange(site, sizeof(*site));
+    sceKernelIcacheInvalidateRange(site, sizeof(*site));
+    return "Pad: Nagle off (each button change is sent at once).\n";
+}
+
+static void status2(const char *a, const char *b)
+{
+    char buf[256];
+    size_t na = strlen(a), nb = strlen(b);
+    if (na > sizeof(buf) - 1) na = sizeof(buf) - 1;
+    if (nb > sizeof(buf) - 1 - na) nb = sizeof(buf) - 1 - na;
+    memcpy(buf, a, na);
+    memcpy(buf + na, b, nb);
+    buf[na + nb] = 0;
+    status(buf);
+}
+
 static int on_start(SceModule *mod)
 {
     int result = previous ? previous(mod) : 0;
     if (result < 0) return result;
     if (!strcmp(mod->modname, PREMO_MODULE)) {
         wan_route = 0;
-        status(install_route(mod));
+        const char *nagle = disable_pad_nagle(mod);
+        status2(install_route(mod), nagle);
         if (wan_route && bridge_state != 1 && bridge_state != 3) run_thread("PremoWanLoader", wan_loader, 1);
     } else if (bridge_state == 2 && !sceKernelFindModuleByName(PREMO_MODULE)) {
         run_thread("PremoWanUnloader", wan_unloader, 3);

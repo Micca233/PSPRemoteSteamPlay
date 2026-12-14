@@ -12,7 +12,7 @@ A small Windows program pretends to be a PS3. The PSP connects to it like it wou
 
 ### What it does
 
-- Streams your desktop or Steam Big Picture to the PSP (H.264 + AAC).
+- Streams your desktop or Steam Big Picture to the PSP (H.264 + AAC). If a game is already running when the PSP (re)connects, that game gets the focus instead of Big Picture.
 - PSP buttons become a virtual DualShock 4 or Xbox 360 controller (ViGEmBus).
 - Optional virtual monitor with the PSP's aspect ratio, so your own screens are left alone.
 - Optional virtual speaker, so the sound plays only on the PSP.
@@ -32,19 +32,19 @@ A small Windows program pretends to be a PS3. The PSP connects to it like it wou
 3. On the PSP: **Game → Memory Stick** (PSP Go: **System Storage**) → **PSP Remote Pair**, press ✕ until it says `VERIFY OK`.
 4. On the PSP: **Remote Play → Via Private Network**, pick your home Wi-Fi.
 
-Closing the window keeps the program in the tray; quit from the tray menu. Full guides (Chinese): [user guide](docs/07-user-guide.md), [own server setup](docs/10-self-hosted.md).
+Closing the window keeps the program in the tray; quit from the tray menu. Full guides (Chinese): [user guide](docs/07-user-guide.md), [public address / tunnel setup](docs/10-self-hosted.md).
 
 ### Playing away from home (PSP Go 6.60 + ARK-5)
 
 Pick one way on the **Internet** page, then restart the PSP (or the VSH) and use **Remote Play → Via Internet**. No PSN account needed.
 
 - **Tailscale Funnel** (easiest): install and sign in to Tailscale on the PC, connect the PSP Go by USB, click **One-click setup and import to PSP**. Traffic goes through Tailscale's relay, so expect ~0.15–0.2 s extra round trip.
-- **Own server / port forwarding**: forward a public TCP port, unchanged, to the PC's local port (default `19295`). Fill in public address, public port and local port, click **Save and import to PSP**. The PC does its own TLS with a self-signed certificate the PSP pins, so the server in between can't read or fake anything.
-  - Router with a real public IPv4: forward TCP e.g. `29293` → PC `19295`; allow the firewall prompt.
-  - Cloud server with [frp](https://github.com/fatedier/frp): `frps.toml` = `bindPort = 7000` + `auth.token`; PC `frpc.toml` with a `type = "tcp"` proxy `localIP = "127.0.0.1"`, `localPort = 19295`, `remotePort = 29293`. Decline the firewall prompt.
+- **Public address** (fastest, if your home has a real public IPv4): the card checks by itself whether this PC or your router is on a public address (or behind carrier NAT, where this cannot work), fills in the address, and can open the port on the router by UPnP. Click **Save and import to PSP** and allow the firewall prompt. A changing home IP needs re-import or a DDNS name.
+- **TCP tunnel** (frp, SSH, tunnel services): forward a public TCP port, unchanged, to the PC's local port (default `19295`), fill in the tunnel's address and port, click **Save and import to PSP**.
+  - [frp](https://github.com/fatedier/frp): `frps.toml` = `bindPort = 7000` + `auth.token`; PC `frpc.toml` with a `type = "tcp"` proxy `localIP = "127.0.0.1"`, `localPort = 19295`, `remotePort = 29293`. Decline the firewall prompt.
   - SSH: set `GatewayPorts clientspecified` on the server, then on the PC `ssh -N -R 0.0.0.0:29293:127.0.0.1:19295 user@server`.
   - Tunnel services: use a **TCP** tunnel to `127.0.0.1:19295`, never HTTP/HTTPS.
-  - Check from another network: `Test-NetConnection <address> -Port <port>`. Never forward port 9293 itself.
+- In the last two modes the PC does its own TLS with a self-signed certificate the PSP pins, so nothing in between can read or fake the traffic. Check from another network with `Test-NetConnection <address> -Port <port>`. Never forward port 9293 itself.
 
 ### Troubleshooting
 
@@ -58,8 +58,8 @@ Run **Other → Run self-test** first. For a bug report, use **Other → Export 
 
 ### Known limits
 
-- Latency depends heavily on Wi-Fi; the PSP's Wi-Fi is old and slow. If sound stutters, pick a buffered preset in the PSP's Remote Play settings.
-- Via Internet is tested only on a PSP Go 6.60 with ARK-5; the own-server mode is not yet tested on a real PSP.
+- Latency depends heavily on Wi-Fi and the route; the PSP's Wi-Fi is old and slow. If sound stutters, pick a buffered preset in the PSP's Remote Play settings. On a PSP Go 6.60 the plugin turns off Nagle on the button connection so presses are sent at once.
+- Via Internet is tested only on a PSP Go 6.60 with ARK-5; the public address and tunnel modes, the Nagle change and the game focus are not yet tested on real hardware.
 - Not affiliated with Sony or Valve.
 
 ## 中文
@@ -70,7 +70,7 @@ Run **Other → Run self-test** first. For a bug report, use **Other → Export 
 
 ### 能做什么
 
-- 把桌面或 Steam 大屏幕模式串流到 PSP（H.264 + AAC）。
+- 把桌面或 Steam 大屏幕模式串流到 PSP（H.264 + AAC）。PSP 连上（或重连）时如果游戏已经在运行，就把游戏切到前台，不再打开大屏幕。
 - PSP 的按键变成虚拟 DualShock 4 或 Xbox 360 手柄（ViGEmBus）。
 - 可选虚拟显示器：比例和 PSP 屏幕一样，你自己的显示器不受影响。
 - 可选虚拟扬声器：声音只在 PSP 上播放。
@@ -90,19 +90,19 @@ Run **Other → Run self-test** first. For a bug report, use **Other → Export 
 3. PSP 上「游戏 → Memory Stick」（PSP Go 是「主机内存」）→ **PSP Remote Pair**，按 ✕，看到 `VERIFY OK`。
 4. PSP 上「远程遥控 → 经由私人网络连接」，选家里的 Wi-Fi。
 
-关掉窗口程序会留在托盘里；要退出用托盘菜单。详细说明：[使用说明](docs/07-user-guide.md)、[自己的服务器配置教程](docs/10-self-hosted.md)。
+关掉窗口程序会留在托盘里；要退出用托盘菜单。详细说明：[使用说明](docs/07-user-guide.md)、[公网地址 / 内网穿透配置教程](docs/10-self-hosted.md)。
 
 ### 在外面玩（PSP Go 6.60 + ARK-5）
 
 在「经由互联网」页选一种方式，然后重启 PSP（或重启 VSH），用「远程遥控 → 经由互联网连接」。不需要 PSN 账号。
 
 - **Tailscale Funnel**（最省事）：电脑装好并登录 Tailscale，PSP Go 用 USB 连上，点「一键设置并导入到 PSP」。数据经 Tailscale 中继，一个来回多 0.15–0.2 秒左右。
-- **自己的服务器 / 端口转发**：把一个公网 TCP 端口原样转发到电脑的本机端口（默认 `19295`），填公网地址、公网端口、本机端口，点「保存并导入到 PSP」。加密由电脑自己做，PSP 只认这台电脑的自签证书，中间的服务器看不到也冒充不了。
-  - 家里有真公网 IPv4：路由器把 TCP（例如 `29293`）转发到电脑的 `19295`；防火墙提示选放行。
-  - 云服务器 + [frp](https://github.com/fatedier/frp)：`frps.toml` 写 `bindPort = 7000` 和 `auth.token`；电脑的 `frpc.toml` 配一个 `type = "tcp"` 的代理，`localIP = "127.0.0.1"`、`localPort = 19295`、`remotePort = 29293`。防火墙提示选取消。
+- **公网地址**（最快，家里有真公网 IPv4 时）：卡片会自动检测这台电脑或路由器是不是公网地址（运营商 NAT 时用不了，会提示），自动填好地址，还能用 UPnP 在路由器上开端口。点「保存并导入到 PSP」，防火墙提示选放行。家里 IP 会变的话要重新导入，或者用 DDNS 域名。
+- **内网穿透**（frp、SSH、穿透服务）：把一个公网 TCP 端口原样转发到电脑的本机端口（默认 `19295`），填穿透的地址和端口，点「保存并导入到 PSP」。
+  - [frp](https://github.com/fatedier/frp)：`frps.toml` 写 `bindPort = 7000` 和 `auth.token`；电脑的 `frpc.toml` 配一个 `type = "tcp"` 的代理，`localIP = "127.0.0.1"`、`localPort = 19295`、`remotePort = 29293`。防火墙提示选取消。
   - SSH：服务器设 `GatewayPorts clientspecified`，电脑上运行 `ssh -N -R 0.0.0.0:29293:127.0.0.1:19295 用户名@服务器`。
   - 内网穿透服务：选 **TCP** 隧道到 `127.0.0.1:19295`，不要选 HTTP/HTTPS。
-  - 在另一个网络里用 `Test-NetConnection 地址 -Port 端口` 检查。不要把 9293 端口本身转发出去。
+- 后两种方式由电脑自己加密，PSP 只认这台电脑的自签证书，中间谁也看不到、冒充不了。可以在另一个网络里用 `Test-NetConnection 地址 -Port 端口` 检查。不要把 9293 端口本身转发出去。
 
 ### 出问题
 
@@ -116,8 +116,8 @@ Run **Other → Run self-test** first. For a bug report, use **Other → Export 
 
 ### 已知限制
 
-- 延迟很依赖 Wi-Fi，PSP 的无线网卡又老又慢。声音断续时，在 PSP 的远程遥控设定里选带缓冲的档。
-- 经由互联网只在 PSP Go 6.60 + ARK-5 上测过；自己的服务器方式还没在 PSP 实机上测过。
+- 延迟很依赖 Wi-Fi 和线路，PSP 的无线网卡又老又慢。声音断续时，在 PSP 的远程遥控设定里选带缓冲的档。PSP Go 6.60 上插件会关掉按键连接的 Nagle，按键立即发出。
+- 经由互联网只在 PSP Go 6.60 + ARK-5 上测过；公网地址和内网穿透方式、关 Nagle、游戏切前台还没在实机上测过。
 - 与索尼、Valve 无关。
 
 ## Credits

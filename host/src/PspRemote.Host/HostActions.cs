@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +16,7 @@ internal sealed class HostActions
     public static readonly int[] QualityChoicesKbps = [512, 768, 1024];
     private static readonly TimeSpan CliTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan ApprovalTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan PublicReportLifetime = TimeSpan.FromMinutes(2);
 
     private readonly HostConfig _config;
     private readonly HostLog _log;
@@ -23,6 +25,9 @@ internal sealed class HostActions
     private readonly bool _noPad;
     private readonly Action<string> _notify;
     private readonly SynchronizationContext _ui;
+    private PublicAddressReport? _publicReport; // the last public address detection, touched on the UI thread only
+    private DateTime _publicReportTime;
+    private Task<PublicAddressReport>? _probing;
 
     /// <param name="notify">Shows a short message as a tray balloon.</param>
     public HostActions(HostConfig config, HostLog log, HostRuntime runtime, string ffmpegPath, bool noPad, Action<string> notify)
@@ -387,67 +392,28 @@ internal sealed class HostActions
     }
 
     /// <summary>
-    /// Saves the self-hosted route (the user's own server or a forwarded port, docs/10-self-hosted.md), opens the
-    /// gateway with its own TLS, offers the firewall rule and imports the route and the PC's certificate to the PSP.
+    /// Saves the tunnel route (frp, SSH reverse tunnel, tunnel service; docs/10-self-hosted.md), opens the gateway with
+    /// its own TLS, offers the firewall rule and imports the route and the PC's certificate to the PSP.
     /// </summary>
     public void SetUpSelfHosted(IWin32Window owner, string host, string publicPort, string listenPort)
     {
-        if (WanBusy) return;
-        host = host.Trim().TrimEnd('.').ToLowerInvariant();
-        if (!WanSetup.IsServerAddress(host))
-        {
-            Warn(owner, L.T("公网地址填域名（如 psp.example.com）或 IPv4 地址（如 203.0.113.7），不要带 http:// 和端口。",
-                "Enter the public address as a domain (e.g. psp.example.com) or IPv4 address (e.g. 203.0.113.7), without http:// or a port."));
-            return;
-        }
-        if (!int.TryParse(publicPort.Trim(), out int outside) || outside is < 1 or > 65535)
-        {
-            Warn(owner, L.T("公网端口填 1–65535 之间的数字：PSP 连的是服务器（或路由器）上的这个端口。",
-                "Enter a public port from 1 to 65535: the port on the server (or router) that the PSP connects to."));
-            return;
-        }
-        if (!int.TryParse(listenPort.Trim(), out int listen) || listen is < 1 or > 65535 ||
-            listen == PspRemote.Premo.PremoOptions.DefaultPort || listen == PspRemote.Premo.WanGateway.DefaultPort)
-        {
-            Warn(owner, L.T($"本机端口填 1–65535 之间的数字，不能用 {PspRemote.Premo.PremoOptions.DefaultPort} 和 {PspRemote.Premo.WanGateway.DefaultPort}（本程序自己在用）。",
-                $"Enter a local port from 1 to 65535, other than {PspRemote.Premo.PremoOptions.DefaultPort} and {PspRemote.Premo.WanGateway.DefaultPort} (used by this app)."));
-            return;
-        }
+        if (WanBusy || !ReadRoute(owner, ref host, publicPort, listenPort, out int outside, out int listen)) return;
         WanBusy = true;
         try
         {
-            _config.Wan.Mode = WanMode.SelfHosted;
-            _config.Wan.PublicHost = host;
-            _config.Wan.PublicPort = outside;
-            _config.Wan.ListenPort = listen;
-            _log.Info($"config: access over the internet through the user's own route {host}:{outside} -> this PC's TCP {listen}");
-            Save();
-            CryptographicOperations.ZeroMemory(WanSetup.EnsureToken(_config, out _));
-            WanTarget target = WanSetup.SelfHostedTarget(_config);
-            bool running = _runtime.EnsureWanGateway();
+            WanTarget target = SaveRoute(WanMode.SelfHosted, host, outside, listen, _config.Wan.Upnp, "a TCP tunnel");
             var text = new StringBuilder();
-            text.AppendLine(running
-                ? L.T($"电脑端网关已在 TCP {listen} 上监听（自己做加密，证书指纹 {CertificateFingerprint()}）。",
-                    $"PC gateway is listening on TCP {listen} (own encryption, certificate fingerprint {CertificateFingerprint()}).")
-                : L.T($"电脑端网关没有开起来（TCP {listen} 被别的程序占用？详见日志）。",
-                    $"The PC gateway didn't start (is TCP {listen} used by another program? See the log)."));
-            if (Ask(owner, L.T($"在 Windows 防火墙里放行 TCP {listen} 吗？\n\n路由器端口转发是从外面直接连到这台电脑，需要放行；" +
-                           $"frp、SSH 隧道这类在这台电脑上连到 127.0.0.1:{listen} 的方式不需要。",
-                           $"Allow TCP {listen} through Windows Firewall?\n\nRouter port forwarding connects to this PC from outside and needs it; " +
-                           $"frp, SSH tunnels and other methods that connect to 127.0.0.1:{listen} on this PC don't.")))
-            {
-                text.AppendLine(FirewallHelper.SetWanRule(listen, _log) switch
-                {
-                    FirewallResult.Added => L.T($"Windows 防火墙已放行 TCP {listen}。", $"Windows Firewall now allows TCP {listen}."),
-                    FirewallResult.Declined => L.T("没有放行防火墙（取消了管理员确认）。", "Firewall not changed (administrator prompt cancelled)."),
-                    _ => L.T("防火墙规则没有加上，详见日志。", "The firewall rule wasn't added. See the log."),
-                });
-            }
+            text.AppendLine(OwnGatewayLine(_runtime.EnsureWanGateway(), listen));
+            if (Ask(owner, L.T($"在 Windows 防火墙里放行 TCP {listen} 吗？\n\n隧道客户端（frpc、ssh）装在这台电脑上、连的是 127.0.0.1:{listen} 时不需要；" +
+                           "装在局域网里另一台设备（路由器、NAS）上时需要。",
+                           $"Allow TCP {listen} through Windows Firewall?\n\nNot needed when the tunnel client (frpc, ssh) runs on this PC and connects to 127.0.0.1:{listen}; " +
+                           "needed when it runs on another device on your network (router, NAS).")))
+                text.AppendLine(FirewallLine(listen));
             ExportToPsp(owner, target, text, L.T("保存并导入到 PSP", "Save and import to PSP"));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or CryptographicException)
         {
-            _log.Info($"wan: self-hosted setup: {e.Message}");
+            _log.Info($"wan: tunnel setup: {e.Message}");
             Warn(owner, L.T($"没有完成：{e.Message}", $"Not completed: {e.Message}"));
         }
         finally
@@ -455,6 +421,147 @@ internal sealed class HostActions
             WanBusy = false;
         }
     }
+
+    /// <summary>
+    /// Whether this PC has a public IPv4 address (docs/10-self-hosted.md). A result from the last two minutes is reused
+    /// unless <paramref name="again"/>; a detection already running is shared. Never throws.
+    /// </summary>
+    public Task<PublicAddressReport> ProbePublicAddressAsync(bool again)
+    {
+        if (_probing is { IsCompleted: false }) return _probing;
+        if (!again && _publicReport is { } recent && DateTime.UtcNow - _publicReportTime < PublicReportLifetime) return Task.FromResult(recent);
+        return _probing = ProbeAndKeepAsync();
+
+        async Task<PublicAddressReport> ProbeAndKeepAsync()
+        {
+            PublicAddressReport report = await PublicAddressProbe.ProbeAsync(_log, CancellationToken.None);
+            _publicReport = report;
+            _publicReportTime = DateTime.UtcNow;
+            return report;
+        }
+    }
+
+    /// <summary>
+    /// Saves the public address route (this PC or the router has a public IPv4), opens the gateway with its own TLS,
+    /// maps the port on the router over UPnP when asked, offers the firewall rule and imports to the PSP.
+    /// </summary>
+    public async Task SetUpPublicAddressAsync(IWin32Window owner, string host, string publicPort, string listenPort, bool upnp)
+    {
+        if (WanBusy || !ReadRoute(owner, ref host, publicPort, listenPort, out int outside, out int listen)) return;
+        WanBusy = true;
+        try
+        {
+            PublicAddressReport report = await ProbePublicAddressAsync(again: false);
+            bool privateHost = IPAddress.TryParse(host, out IPAddress? literal) && PublicAddressProbe.Classify(literal) != AddressKind.Public;
+            if (privateHost && !Ask(owner, L.T($"{host} 不是公网地址（是局域网或运营商内部的地址），在外面连不到。仍然保存吗？",
+                    $"{host} is not a public address (it is a local or carrier-internal one), so it can't be reached from outside. Save anyway?")))
+                return;
+            if (!privateHost && report.Verdict == PublicVerdict.BehindCgnat &&
+                !Ask(owner, L.T($"检测结果：{report.Summary()}\n\n{report.Explanation()}\n\n这样保存的话在外面多半连不上。仍然保存吗？",
+                    $"Detection: {report.Summary()}\n\n{report.Explanation()}\n\nSaved like this it most likely won't work from outside. Save anyway?")))
+                return;
+
+            WanConfig before = _config.Wan;
+            int? stale = before is { Mode: WanMode.PublicAddress, Upnp: true, PublicPort: > 0 } && (!upnp || before.PublicPort != outside) ? before.PublicPort : null;
+            WanTarget target = SaveRoute(WanMode.PublicAddress, host, outside, listen, upnp, "a public address");
+            var text = new StringBuilder();
+            text.AppendLine(OwnGatewayLine(_runtime.EnsureWanGateway(), listen));
+            if (stale is int old) await Upnp.DeletePortMappingAsync(report.Router, old, _log, CancellationToken.None);
+            text.AppendLine(upnp ? await MapPortAsync(report, outside, listen) : ForwardByHandLine(report, outside, listen));
+            if (Ask(owner, L.T($"在 Windows 防火墙里放行 TCP {listen} 吗？\n\n公网地址方式是从外面直接连到这台电脑，需要放行（会弹出一次管理员确认）。",
+                           $"Allow TCP {listen} through Windows Firewall?\n\nWith a public address, connections come straight to this PC from outside, so this is needed (one administrator prompt).")))
+                text.AppendLine(FirewallLine(listen));
+            ExportToPsp(owner, target, text, L.T("保存并导入到 PSP", "Save and import to PSP"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or CryptographicException)
+        {
+            _log.Info($"wan: public address setup: {e.Message}");
+            Warn(owner, L.T($"没有完成：{e.Message}", $"Not completed: {e.Message}"));
+        }
+        finally
+        {
+            WanBusy = false;
+        }
+    }
+
+    /// <summary>Maps the port over UPnP; a failure becomes a warning line with what to do by hand.</summary>
+    private async Task<string> MapPortAsync(PublicAddressReport report, int outside, int listen)
+    {
+        if (report.Verdict == PublicVerdict.PcIsPublic)
+            return L.T("这台电脑自己就有公网 IP，不需要在路由器上映射端口。", "This PC has a public IP itself; no router port mapping is needed.");
+        UpnpMapResult result = await Upnp.AddPortMappingAsync(report.Router, outside, listen, _log, CancellationToken.None);
+        string lan = (result.Gateway?.LocalAddress ?? report.LanAddress)?.ToString() ?? L.T("这台电脑", "this PC");
+        return result.Outcome switch
+        {
+            UpnpMapOutcome.Ok => L.T($"已用 UPnP 在路由器上把 TCP {outside} 映射到 {lan}:{listen}（每次启动本程序会再映射一次）。",
+                $"UPnP mapped TCP {outside} on the router to {lan}:{listen} (mapped again at every start of this app)."),
+            UpnpMapOutcome.NoRouter => L.T($"注意：路由器没有回应 UPnP（没开或不支持）。请在路由器管理页面把 TCP {outside} 转发到 {lan}:{listen}。",
+                $"Note: the router didn't answer UPnP (off or unsupported). Forward TCP {outside} to {lan}:{listen} on the router's admin page."),
+            UpnpMapOutcome.Refused => L.T($"注意：路由器拒绝了 UPnP 映射（{result.Detail}），端口可能已被别的设备占用。请换一个公网端口，或在路由器管理页面把 TCP {outside} 转发到 {lan}:{listen}。",
+                $"Note: the router refused the UPnP mapping ({result.Detail}); the port may be taken by another device. Choose another public port, or forward TCP {outside} to {lan}:{listen} on the router's admin page."),
+            _ => L.T($"注意：UPnP 映射没有完成（{result.Detail}）。请在路由器管理页面把 TCP {outside} 转发到 {lan}:{listen}。",
+                $"Note: the UPnP mapping didn't complete ({result.Detail}). Forward TCP {outside} to {lan}:{listen} on the router's admin page."),
+        };
+    }
+
+    private static string ForwardByHandLine(PublicAddressReport report, int outside, int listen)
+    {
+        if (report.Verdict == PublicVerdict.PcIsPublic)
+            return L.T("这台电脑自己就有公网 IP，不需要在路由器上转发端口。", "This PC has a public IP itself; no router port forwarding is needed.");
+        string lan = report.LanAddress?.ToString() ?? L.T("这台电脑", "this PC");
+        return L.T($"没有用 UPnP：请在路由器管理页面把 TCP {outside} 转发到 {lan}:{listen}。", $"UPnP is off: forward TCP {outside} to {lan}:{listen} on the router's admin page.");
+    }
+
+    /// <summary>Checks the three fields of a tunnel / public address route; warns and returns false when one is unusable.</summary>
+    private static bool ReadRoute(IWin32Window owner, ref string host, string publicPort, string listenPort, out int outside, out int listen)
+    {
+        listen = 0;
+        host = host.Trim().TrimEnd('.').ToLowerInvariant();
+        if (!WanSetup.IsServerAddress(host))
+        {
+            outside = 0;
+            Warn(owner, L.T("公网地址填域名（如 psp.example.com）或 IPv4 地址（如 203.0.113.7），不要带 http:// 和端口。",
+                "Enter the public address as a domain (e.g. psp.example.com) or IPv4 address (e.g. 203.0.113.7), without http:// or a port."));
+            return false;
+        }
+        if (!int.TryParse(publicPort.Trim(), out outside) || outside is < 1 or > 65535)
+        {
+            Warn(owner, L.T("公网端口填 1–65535 之间的数字：PSP 连的是服务器（或路由器）上的这个端口。",
+                "Enter a public port from 1 to 65535: the port on the server (or router) that the PSP connects to."));
+            return false;
+        }
+        if (!int.TryParse(listenPort.Trim(), out listen) || listen is < 1 or > 65535 ||
+            listen == PspRemote.Premo.PremoOptions.DefaultPort || listen == PspRemote.Premo.WanGateway.DefaultPort)
+        {
+            Warn(owner, L.T($"本机端口填 1–65535 之间的数字，不能用 {PspRemote.Premo.PremoOptions.DefaultPort} 和 {PspRemote.Premo.WanGateway.DefaultPort}（本程序自己在用）。",
+                $"Enter a local port from 1 to 65535, other than {PspRemote.Premo.PremoOptions.DefaultPort} and {PspRemote.Premo.WanGateway.DefaultPort} (used by this app)."));
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Saves the route, creates the key and certificate on first use and returns what the PSP gets.</summary>
+    private WanTarget SaveRoute(WanMode mode, string host, int outside, int listen, bool upnp, string what)
+    {
+        _config.Wan = new WanConfig { Mode = mode, PublicHost = host, PublicPort = outside, ListenPort = listen, Upnp = upnp };
+        _log.Info($"config: access over the internet through {what} {host}:{outside} -> this PC's TCP {listen}{(mode == WanMode.PublicAddress ? $", UPnP {(upnp ? "on" : "off")}" : "")}");
+        Save();
+        CryptographicOperations.ZeroMemory(WanSetup.EnsureToken(_config, out _));
+        return WanSetup.SelfHostedTarget(_config);
+    }
+
+    private string OwnGatewayLine(bool running, int listen) => running
+        ? L.T($"电脑端网关已在 TCP {listen} 上监听（自己做加密，证书指纹 {CertificateFingerprint()}）。",
+            $"PC gateway is listening on TCP {listen} (own encryption, certificate fingerprint {CertificateFingerprint()}).")
+        : L.T($"电脑端网关没有开起来（TCP {listen} 被别的程序占用？详见日志）。",
+            $"The PC gateway didn't start (is TCP {listen} used by another program? See the log).");
+
+    private string FirewallLine(int listen) => FirewallHelper.SetWanRule(listen, _log) switch
+    {
+        FirewallResult.Added => L.T($"Windows 防火墙已放行 TCP {listen}。", $"Windows Firewall now allows TCP {listen}."),
+        FirewallResult.Declined => L.T("没有放行防火墙（取消了管理员确认）。", "Firewall not changed (administrator prompt cancelled)."),
+        _ => L.T("防火墙规则没有加上，详见日志。", "The firewall rule wasn't added. See the log."),
+    };
 
     /// <summary>The PC's own certificate, to compare by eye; null before it exists.</summary>
     public string? CertificateFingerprint()

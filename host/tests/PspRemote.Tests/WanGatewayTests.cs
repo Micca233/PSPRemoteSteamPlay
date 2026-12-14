@@ -571,6 +571,34 @@ public sealed class WanSetupTests : IDisposable
         Assert.Throws<InvalidDataException>(() => WanSetup.LoadToken(config));
     }
 
+    [Fact]
+    public void AnOldSelfHostedConfigLoadsAsTheTunnelModeWithUpnpOn()
+    {
+        string directory = Directory.CreateDirectory(Path.Combine(_root, "config")).FullName;
+        File.WriteAllText(Path.Combine(directory, HostConfig.FileName),
+            """{ "wan": { "mode": "SelfHosted", "publicHost": "frp.example.com", "publicPort": 7000, "listenPort": 19295 } }""");
+
+        WanConfig wan = HostConfig.Load(directory).Wan;
+
+        Assert.Equal(WanMode.SelfHosted, wan.Mode);
+        Assert.Equal("frp.example.com", wan.PublicHost);
+        Assert.Equal(7000, wan.PublicPort);
+        Assert.True(wan.Upnp);
+    }
+
+    [Fact]
+    public void ThePublicAddressModeIsSavedAndLoadedByName()
+    {
+        HostConfig config = HostConfig.Load(Path.Combine(_root, "config"));
+        config.Wan = new WanConfig { Mode = WanMode.PublicAddress, PublicHost = "203.0.113.7", PublicPort = 19295, Upnp = false };
+        config.Save();
+
+        Assert.Contains("\"PublicAddress\"", File.ReadAllText(config.FilePath));
+        WanConfig wan = HostConfig.Load(config.ConfigDirectory).Wan;
+        Assert.Equal(WanMode.PublicAddress, wan.Mode);
+        Assert.False(wan.Upnp);
+    }
+
     [Theory]
     [InlineData("mypc.tail1234.ts.net", true)]
     [InlineData("my-pc.tail-1234.ts.net", true)]

@@ -30,8 +30,14 @@ public enum WanMode
     /// <summary>Tailscale Funnel: zero configuration, traffic through Tailscale's public relay.</summary>
     Funnel,
 
-    /// <summary>The user's own route to this PC: a server that forwards TCP, or a port forwarded on the home router.</summary>
+    /// <summary>
+    /// A TCP tunnel to this PC's gateway port: frp, an SSH reverse tunnel or a tunnel service (docs/10-self-hosted.md).
+    /// The JSON name predates the public address mode and stays so old configs load.
+    /// </summary>
     SelfHosted,
+
+    /// <summary>This PC or the home router has a public IPv4 address; the router forwards a port (UPnP or by hand).</summary>
+    PublicAddress,
 }
 
 public sealed class WanConfig
@@ -40,14 +46,17 @@ public sealed class WanConfig
 
     public WanMode Mode { get; set; } = WanMode.Funnel;
 
-    /// <summary>Self-hosted: what the PSP connects to, a domain name or an IPv4 address.</summary>
+    /// <summary>Tunnel / public address: what the PSP connects to, a domain name or an IPv4 address.</summary>
     public string PublicHost { get; set; } = "";
 
     /// <summary>Self-hosted: the TCP port on <see cref="PublicHost"/>; 0 = not set yet.</summary>
     public int PublicPort { get; set; }
 
-    /// <summary>Self-hosted: the port this PC's gateway listens on (all addresses), where the forwarder delivers.</summary>
+    /// <summary>Tunnel / public address: the port this PC's gateway listens on (all addresses), where the forwarder delivers.</summary>
     public int ListenPort { get; set; } = DefaultListenPort;
+
+    /// <summary>Public address: map <see cref="PublicPort"/> on the router to <see cref="ListenPort"/> over UPnP (again at every start).</summary>
+    public bool Upnp { get; set; } = true;
 }
 
 /// <summary>User settings and host identity, stored in config.json.</summary>

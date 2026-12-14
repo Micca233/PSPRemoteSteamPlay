@@ -414,23 +414,32 @@ internal sealed class MainForm : Form
             L.T("PSP Go（系统 6.60 + ARK-5）在外面连任意 Wi-Fi，直接点「经由互联网连接」就能连回这台电脑，不需要 PSN。先选一种把这台电脑接到公网的方式：",
                 "A PSP Go (firmware 6.60 + ARK-5) on any Wi-Fi can connect back to this PC with \"Via Internet\", no PSN needed. First choose how this PC is reached from the internet:"));
         choice.AddChoice(null, [(L.T("Tailscale Funnel（推荐）", "Tailscale Funnel (recommended)"), WanMode.Funnel),
-                (L.T("自己的服务器 / 端口转发", "Own server / port forwarding"), WanMode.SelfHosted)],
+                (L.T("内网穿透（frp、SSH、穿透服务）", "TCP tunnel (frp, SSH, tunnel service)"), WanMode.SelfHosted),
+                (L.T("公网地址（家里有公网 IP）", "Public address (public IP at home)"), WanMode.PublicAddress)],
             view, chosen =>
             {
                 _wanView = chosen;
                 BeginInvoke(() => ShowPage(_current)); // not from inside the radio button's own event
             });
-        string current = _config.Wan.Mode == WanMode.Funnel ? "Tailscale Funnel" : L.T("自己的服务器 / 端口转发", "own server / port forwarding");
+        string current = _config.Wan.Mode switch
+        {
+            WanMode.Funnel => "Tailscale Funnel",
+            WanMode.SelfHosted => L.T("内网穿透", "TCP tunnel"),
+            _ => L.T("公网地址", "public address"),
+        };
         choice.AddNote(L.T("Tailscale Funnel：零配置，不需要自己的服务器和公网 IP，但要绕 Tailscale 的公共中继。\n" +
-                           "自己的服务器 / 端口转发：有云服务器（frp、SSH 隧道）、内网穿透服务或家里的公网 IP 时用，选离你近的服务器延迟更低。\n" +
+                           "内网穿透：有云服务器（frp、SSH 反向隧道）或内网穿透服务时用，选离你近的服务器延迟更低。\n" +
+                           "公网地址：这台电脑或家里路由器有公网 IP 时用，PSP 直接连回家，延迟最低；本程序会检测你有没有公网 IP。\n" +
                            $"现在使用：{current}。换一种方式后，要用下面的按钮重新导入到 PSP 才生效。",
                            "Tailscale Funnel: no setup, no server or public IP needed, but traffic goes through Tailscale's public relay.\n" +
-                           "Own server / port forwarding: for a cloud server (frp, SSH tunnel), a TCP tunnel service or a public IP at home; a server close to you means less delay.\n" +
+                           "TCP tunnel: for a cloud server (frp, SSH reverse tunnel) or a tunnel service; a server close to you means less delay.\n" +
+                           "Public address: when this PC or your home router has a public IP; the PSP connects straight home with the least delay. This app checks whether you have one.\n" +
                            $"In use now: {current}. After switching, import to the PSP again with the button below."));
         Add(choice);
 
         if (view == WanMode.Funnel) BuildFunnelCard();
-        else BuildSelfHostedCard();
+        else if (view == WanMode.SelfHosted) BuildTunnelCard();
+        else BuildPublicAddressCard();
 
         var after = new Card(L.T("然后在 PSP 上", "Then on the PSP"));
         AddStep(after, "1", L.T("退出 USB 连接，重启一次 PSP", "Leave USB mode and restart the PSP once"), L.T("或者在 ARK 的菜单里重启 VSH，让插件生效。", "Or restart the VSH from the ARK menu, so the plugin loads."));
@@ -465,26 +474,23 @@ internal sealed class MainForm : Form
         Add(funnel);
     }
 
-    private void BuildSelfHostedCard()
+    private void BuildTunnelCard()
     {
-        var own = new Card(L.T("自己的服务器 / 端口转发", "Own server / port forwarding"),
-            L.T("由你的服务器（frp、SSH 隧道、内网穿透服务）或家里路由器，把一个公网 TCP 端口原样转发到这台电脑的「本机端口」。" +
+        var own = new Card(L.T("内网穿透", "TCP tunnel"),
+            L.T("由你的云服务器（frp、SSH 反向隧道）或内网穿透服务，把一个公网 TCP 端口原样转发到这台电脑的「本机端口」。家里不需要公网 IP。" +
                 "加密由本程序自己做：PSP 只认这台电脑自己的证书，中间的服务器看不到内容，也冒充不了这台电脑。",
-                "Your server (frp, SSH tunnel, TCP tunnel service) or home router forwards a public TCP port unchanged to this PC's \"local port\". " +
+                "Your cloud server (frp, SSH reverse tunnel) or a tunnel service forwards a public TCP port unchanged to this PC's \"local port\". No public IP is needed at home. " +
                 "This program does the encryption itself: the PSP trusts only this PC's own certificate, so the server in between can neither read the traffic nor pose as this PC."));
-        int? listening = _runtime.SelfHostedGatewayPort;
-        own.AddStatus(listening is int port
-                ? L.T($"电脑端网关：在 TCP {port} 上监听，证书指纹 {_actions.CertificateFingerprint()}", $"PC gateway: listening on TCP {port}, certificate fingerprint {_actions.CertificateFingerprint()}")
-                : L.T("电脑端网关：未开启（填好下面三项，点「保存并导入到 PSP」）", "PC gateway: off (fill in the three fields below and click \"Save and import to PSP\")"),
-            listening is null ? Theme.Muted : Theme.Good);
-        TextBox host = own.AddField(L.T("公网地址", "Public address"), _config.Wan.PublicHost, 320,
-            L.T("PSP 要连的地址：服务器的域名或 IPv4，或家里宽带的公网 IP / DDNS 域名。不要带 http:// 和端口。",
-                "Where the PSP connects: the server's domain name or IPv4, or your home public IP / DDNS name. No http:// and no port."));
-        TextBox outside = own.AddField(L.T("公网端口", "Public port"), _config.Wan.PublicPort > 0 ? _config.Wan.PublicPort.ToString() : "", 120,
-            L.T("服务器（或路由器）上对外开放、转发到这台电脑的那个端口。", "The port open on the server (or router) that forwards to this PC."));
+        AddGatewayStatus(own);
+        bool mine = _config.Wan.Mode == WanMode.SelfHosted;
+        TextBox host = own.AddField(L.T("公网地址", "Public address"), mine ? _config.Wan.PublicHost : "", 320,
+            L.T("PSP 要连的地址：服务器或穿透服务给你的域名或 IPv4。不要带 http:// 和端口。",
+                "Where the PSP connects: the domain name or IPv4 of the server or tunnel service. No http:// and no port."));
+        TextBox outside = own.AddField(L.T("公网端口", "Public port"), mine && _config.Wan.PublicPort > 0 ? _config.Wan.PublicPort.ToString() : "", 120,
+            L.T("服务器（或穿透服务）上对外开放、转发到这台电脑的那个端口。", "The port open on the server (or tunnel service) that forwards to this PC."));
         TextBox local = own.AddField(L.T("本机端口", "Local port"), _config.Wan.ListenPort.ToString(), 120,
-            L.T($"这台电脑上网关监听的端口，也就是转发的目标（默认 {WanConfig.DefaultListenPort}，一般不用改）。",
-                $"The port the gateway listens on here, i.e. the forwarding target (default {WanConfig.DefaultListenPort}; usually leave it)."));
+            L.T($"这台电脑上网关监听的端口，也就是隧道转发的目标 127.0.0.1:端口（默认 {WanConfig.DefaultListenPort}，一般不用改）。",
+                $"The port the gateway listens on here, i.e. the tunnel's target 127.0.0.1:port (default {WanConfig.DefaultListenPort}; usually leave it)."));
         var buttons = new List<ActionButton>
         {
             Button(L.T("保存并导入到 PSP", "Save and import to PSP"), b => Run(b, () =>
@@ -493,14 +499,94 @@ internal sealed class MainForm : Form
                 return Task.CompletedTask;
             }), primary: true, enabled: !_actions.WanBusy),
         };
-        string tutorial = Path.Combine(AppContext.BaseDirectory, "docs", "10-self-hosted.md");
-        if (File.Exists(tutorial)) buttons.Add(new ActionButton(L.T("配置教程（frp / SSH / 端口转发）", "Setup guide (frp / SSH / port forwarding)"), () => HostActions.OpenUrl(tutorial)));
+        AddTutorialButton(buttons, L.T("配置教程（frp / SSH）", "Setup guide (frp / SSH)"));
         own.AddButtons([.. buttons]);
         own.AddNote(L.T("保存时会生成这台电脑的证书（只生成一次），把地址、端口、密钥和证书写进 PSP，并问你要不要在 Windows 防火墙里放行本机端口" +
-                        "（路由器端口转发需要；frp、SSH 隧道在这台电脑上连 127.0.0.1，不需要）。",
+                        "（frpc、ssh 在这台电脑上连 127.0.0.1，不需要；隧道客户端装在路由器或 NAS 上时需要）。",
                         "Saving creates this PC's certificate (once), writes the address, port, key and certificate to the PSP, and asks whether to allow the local port in Windows Firewall " +
-                        "(needed for router port forwarding; not for frp or SSH tunnels, which connect to 127.0.0.1 on this PC)."));
+                        "(not needed when frpc or ssh runs on this PC and connects to 127.0.0.1; needed when the tunnel client runs on a router or NAS)."));
         Add(own);
+    }
+
+    private void BuildPublicAddressCard()
+    {
+        var card = new Card(L.T("公网地址", "Public address"),
+            L.T("这台电脑或家里路由器有公网 IPv4 时，PSP 直接连回家，不经过任何中转。路由器要把公网端口转发到这台电脑的「本机端口」（开着 UPnP 时本程序自动做）。" +
+                "加密由本程序自己做：PSP 只认这台电脑自己的证书。",
+                "When this PC or your home router has a public IPv4 address, the PSP connects straight home with no relay. The router forwards the public port to this PC's \"local port\" " +
+                "(this app does it when UPnP is on). This program does the encryption itself: the PSP trusts only this PC's own certificate."));
+        AddGatewayStatus(card);
+        StatusLine state = card.AddStatus(L.T("公网 IP：正在检测…", "Public IP: checking…"), Theme.Muted);
+        Label detail = card.AddNote(L.T("正在查询外网看到的地址，并通过 UPnP 询问路由器的 WAN 地址，需要几秒钟。",
+            "Asking what address the internet sees and, over UPnP, the router's WAN address; this takes a few seconds."));
+        bool mine = _config.Wan.Mode == WanMode.PublicAddress;
+        TextBox host = card.AddField(L.T("公网地址", "Public address"), mine ? _config.Wan.PublicHost : "", 320,
+            L.T("PSP 要连的地址：检测到的公网 IP，或指向它的 DDNS 域名（家里的公网 IP 会变时用 DDNS）。不要带 http:// 和端口。",
+                "Where the PSP connects: the detected public IP, or a DDNS name pointing to it (use DDNS when your home IP changes). No http:// and no port."));
+        TextBox outside = card.AddField(L.T("公网端口", "Public port"),
+            (mine && _config.Wan.PublicPort > 0 ? _config.Wan.PublicPort : _config.Wan.ListenPort).ToString(), 120,
+            L.T("路由器上对外开放的端口，PSP 连这个端口（默认和本机端口一样）。", "The port open on the router that the PSP connects to (by default the same as the local port)."));
+        TextBox local = card.AddField(L.T("本机端口", "Local port"), _config.Wan.ListenPort.ToString(), 120,
+            L.T($"这台电脑上网关监听的端口，路由器转发到这里（默认 {WanConfig.DefaultListenPort}，一般不用改）。",
+                $"The port the gateway listens on here; the router forwards to it (default {WanConfig.DefaultListenPort}; usually leave it)."));
+        ToggleSwitch upnp = card.AddToggle(L.T("用 UPnP 在路由器上自动映射端口", "Map the port on the router with UPnP"), !mine || _config.Wan.Upnp, _ => true,
+            L.T("路由器开着 UPnP 时不用进管理页面；本程序每次启动会再映射一次（路由器重启后会忘掉）。关掉就要在路由器上手动设置端口转发。",
+                "No router admin page needed when UPnP is on there; this app maps it again at every start (routers forget after a restart). When off, set up port forwarding on the router by hand."));
+        ActionButton? recheck = null;
+        recheck = new ActionButton(L.T("重新检测", "Check again"), () => ShowPublicState(state, detail, host, recheck, again: true));
+        var buttons = new List<ActionButton>
+        {
+            Button(L.T("保存并导入到 PSP", "Save and import to PSP"),
+                b => Run(b, () => _actions.SetUpPublicAddressAsync(this, host.Text, outside.Text, local.Text, upnp.Checked)), primary: true, enabled: !_actions.WanBusy),
+            recheck,
+        };
+        AddTutorialButton(buttons, L.T("配置教程（公网 IP / 端口转发）", "Setup guide (public IP / port forwarding)"));
+        card.AddButtons([.. buttons]);
+        card.AddNote(L.T("保存时会生成这台电脑的证书（只生成一次），用 UPnP 映射端口（如果打开），问你要不要在 Windows 防火墙里放行本机端口（这种方式需要），" +
+                         "再把地址、端口、密钥和证书写进 PSP。",
+                         "Saving creates this PC's certificate (once), maps the port with UPnP (if on), asks whether to allow the local port in Windows Firewall (needed in this mode), " +
+                         "then writes the address, port, key and certificate to the PSP."));
+        Add(card);
+        ShowPublicState(state, detail, host, recheck, again: false);
+    }
+
+    private void AddGatewayStatus(Card card)
+    {
+        int? listening = _runtime.SelfHostedGatewayPort;
+        bool mine = _config.Wan.Mode == (_wanView ?? _config.Wan.Mode);
+        card.AddStatus(listening is int port && mine
+                ? L.T($"电脑端网关：在 TCP {port} 上监听，证书指纹 {_actions.CertificateFingerprint()}", $"PC gateway: listening on TCP {port}, certificate fingerprint {_actions.CertificateFingerprint()}")
+                : L.T("电脑端网关：未开启（填好下面三项，点「保存并导入到 PSP」）", "PC gateway: off (fill in the three fields below and click \"Save and import to PSP\")"),
+            listening is int && mine ? Theme.Good : Theme.Muted);
+    }
+
+    private static void AddTutorialButton(List<ActionButton> buttons, string text)
+    {
+        string tutorial = Path.Combine(AppContext.BaseDirectory, "docs", "10-self-hosted.md");
+        if (File.Exists(tutorial)) buttons.Add(new ActionButton(text, () => HostActions.OpenUrl(tutorial)));
+    }
+
+    /// <summary>Fills the public address status once the detection is done; the address field gets the outside IP when empty.</summary>
+    private async void ShowPublicState(StatusLine line, Label detail, TextBox host, ActionButton? button, bool again)
+    {
+        if (button is not null) button.Enabled = false;
+        if (again)
+        {
+            line.Set(L.T("公网 IP：正在检测…", "Public IP: checking…"), Theme.Muted);
+            detail.Text = L.T("正在查询外网看到的地址，并通过 UPnP 询问路由器的 WAN 地址，需要几秒钟。",
+                "Asking what address the internet sees and, over UPnP, the router's WAN address; this takes a few seconds.");
+        }
+        PublicAddressReport report = await _actions.ProbePublicAddressAsync(again);
+        if (line.IsDisposed) return;
+        line.Set(report.Summary(), report.Verdict switch
+        {
+            PublicVerdict.PcIsPublic or PublicVerdict.RouterIsPublic => Theme.Good,
+            PublicVerdict.BehindCgnat => Theme.Bad,
+            _ => Theme.Warn,
+        });
+        detail.Text = report.Explanation();
+        if (host.Text.Trim().Length == 0 && report.Outside is not null) host.Text = report.Outside.ToString();
+        if (button is not null) button.Enabled = true;
     }
 
     private async void ShowFunnelState(StatusLine line)

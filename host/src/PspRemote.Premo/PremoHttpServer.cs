@@ -381,7 +381,7 @@ public sealed class PremoHttpServer : IAsyncDisposable
     {
         var state = new byte[PadState.Size];
         byte[] ok = Encoding.ASCII.GetBytes(PadOk);
-        int total = 0, batches = 0;
+        int total = 0, batches = 0, changes = 0, bunched = 0;
         // The PSP switches Nagle on for this connection (sub_242D4): a state is held back while the one before
         // it is unacknowledged. The host sends nothing here for 60 states, so its ACKs would be delayed ones,
         // and a button release would wait for them. Acknowledge every segment at once instead.
@@ -438,6 +438,9 @@ public sealed class PremoHttpServer : IAsyncDisposable
                     {
                         _log.Info($"pad: #{last.EventId} {last.Buttons}{(last.Home ? " +PS" : "")}{(last.HomeLong ? " +PS(long)" : "")}" +
                             (any ? $", {at - previousAt} ms after the state before" : ""));
+                        changes++;
+                        // Arrived with the state before it: the PSP (Nagle) or the link held both back.
+                        if (any && at - previousAt <= 2) bunched++;
                     }
                     previous = last;
                     previousAt = at;
@@ -463,7 +466,8 @@ public sealed class PremoHttpServer : IAsyncDisposable
         }
         finally
         {
-            _log.Info($"pad: connection closed after {total} states in {batches} acknowledged batches");
+            _log.Info($"pad: connection closed after {total} states in {batches} acknowledged batches; " +
+                $"{changes} button changes, {bunched} of them arrived together with the state before");
         }
     }
 

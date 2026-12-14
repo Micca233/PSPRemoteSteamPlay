@@ -82,7 +82,7 @@ internal sealed class HostRuntime : IAsyncDisposable
         if (_options.Source == VideoSourceKind.Desktop) SessionSpeaker.RecoverAfterCrash(StateDirectory, _log);
         _server.Start();
         _discovery.Start();
-        EnsureWanGateway();
+        if (EnsureWanGateway() && _config.Wan is { Mode: WanMode.PublicAddress, Upnp: true, PublicPort: > 0 }) _ = Task.Run(RenewPortMappingAsync);
         _log.Info($"host: listening on TCP {_server.Port} and UDP {_discovery.Port} as \"{_config.Nickname}\" (MAC {_config.HostMac}), " +
             $"source {_options.Source.ToString().ToLowerInvariant()}, pad {(_pad.Available ? "on" : "off")}");
         _ = Task.Run(WarmUpAsync);
@@ -137,11 +137,23 @@ internal sealed class HostRuntime : IAsyncDisposable
         }
     }
 
+    /// <summary>Routers forget UPnP mappings when they restart: map the public port again, in the background.</summary>
+    private async Task RenewPortMappingAsync()
+    {
+        try
+        {
+            UpnpMapResult result = await Upnp.AddPortMappingAsync(null, _config.Wan.PublicPort, _config.Wan.ListenPort, _log, _shutdown.Token).ConfigureAwait(false);
+            if (result.Outcome == UpnpMapOutcome.NoRouter)
+                _log.Info($"upnp: no router answered at startup; TCP {_config.Wan.PublicPort} must be forwarded to this PC by hand");
+        }
+        catch (OperationCanceledException) { }
+    }
+
     /// <summary>
     /// Opens the WAN gateways (docs/09-wan.md) if a key exists: the loopback one for Tailscale Funnel always, and in
-    /// self-hosted mode the one with its own TLS on every address (docs/10-self-hosted.md), restarted when its port
-    /// changed and closed when the mode is Funnel again. Failing is not fatal: the PSP can still connect over the
-    /// local network.
+    /// tunnel and public address modes the one with its own TLS on every address (docs/10-self-hosted.md), restarted
+    /// when its port changed and closed when the mode is Funnel again. Failing is not fatal: the PSP can still connect
+    /// over the local network.
     /// </summary>
     /// <returns>True when the gateway of the configured mode is listening.</returns>
     public bool EnsureWanGateway()
@@ -164,7 +176,7 @@ internal sealed class HostRuntime : IAsyncDisposable
                 _wan ??= StartGateway(token, new IPEndPoint(IPAddress.Loopback, WanGateway.DefaultPort), null,
                     $"for Tailscale Funnel ({WanSetup.FunnelCommand})");
 
-                bool own = _config.Wan.Mode == WanMode.SelfHosted;
+                bool own = _config.Wan.Mode is WanMode.SelfHosted or WanMode.PublicAddress;
                 if (_wanOwn is not null && (!own || _wanOwn.Port != _config.Wan.ListenPort))
                 {
                     _ = _wanOwn.DisposeAsync().AsTask(); // its listener closes at once; open streams finish in the background
@@ -218,7 +230,7 @@ internal sealed class HostRuntime : IAsyncDisposable
         get { lock (_wanGate) return _wan is not null; }
     }
 
-    /// <summary>The port of the self-hosted gateway, or null when it is not listening.</summary>
+    /// <summary>The port of the gateway with its own TLS (tunnel / public address), or null when it is not listening.</summary>
     public int? SelfHostedGatewayPort
     {
         get { lock (_wanGate) return _wanOwn?.Port; }
@@ -281,10 +293,10 @@ internal sealed class HostRuntime : IAsyncDisposable
     private void OnVideoAuthenticated(PremoSession s)
     {
         StatusChanged?.Invoke();
-        if (_options.NoSteam || !_config.LaunchBigPicture) return;
-        _bigPictureOpened = true;
-        // Starting Steam can take seconds; it must not hold up the video stream.
-        _ = Task.Run(() => SteamLauncher.OpenBigPicture(_log));
+        if (_options.NoSteam) return;
+        SessionScreen? screen;
+        lock (_screenGate) screen = _screen;
+        if (SteamLauncher.ShowGameOrBigPicture(_config.LaunchBigPicture, screen, _log)) _bigPictureOpened = true;
     }
 
     private void OnSessionEnded(PremoSession s)

@@ -6,11 +6,11 @@ namespace PspRemote.Host;
 
 internal enum FirewallResult { AlreadyPresent, Added, Declined, Failed }
 
-/// <summary>Inbound Windows Firewall rules: TCP and UDP 9293, and the self-hosted gateway's TCP port.</summary>
+/// <summary>Inbound Windows Firewall rules: TCP and UDP 9293, and the TCP port of the gateway with its own TLS (tunnel / public address).</summary>
 internal static class FirewallHelper
 {
     public const string RuleName = "PSPRemoteSteamPlay";
-    /// <summary>The self-hosted gateway's port (docs/10-self-hosted.md); replaced when the port changes.</summary>
+    /// <summary>The tunnel / public address gateway's port (docs/10-self-hosted.md); replaced when the port changes.</summary>
     public const string WanRuleName = "PSPRemoteSteamPlay-WAN";
 
     private const int ErrorCancelled = 1223; // the user declined the UAC prompt

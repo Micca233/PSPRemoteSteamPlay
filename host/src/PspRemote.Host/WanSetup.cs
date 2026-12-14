@@ -97,7 +97,7 @@ internal static class WanSetup
         return true;
     }
 
-    /// <summary>The self-hosted route of the config: its public address and port, and the PC's own certificate.</summary>
+    /// <summary>The tunnel or public address route of the config: its public address and port, and the PC's own certificate.</summary>
     /// <exception cref="ArgumentException">The address or port in the config is not usable.</exception>
     public static WanTarget SelfHostedTarget(HostConfig config)
     {

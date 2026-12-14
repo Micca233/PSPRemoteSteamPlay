@@ -33,8 +33,8 @@ public sealed class DisplayConfig
 
 /// <summary>
 /// The virtual monitor of one PSP session: added when the PSP connects, removed when it leaves.
-/// Big Picture and the games Steam starts are moved onto it; the user's own monitors keep their
-/// resolution and their windows (unless <see cref="DisplayConfig.MakePrimary"/> is on).
+/// Big Picture, the games Steam starts and a game already running when the PSP connects are moved onto it;
+/// the user's own monitors keep their resolution and their windows (unless <see cref="DisplayConfig.MakePrimary"/> is on).
 /// <para>
 /// Windows decides what to do with a new monitor: on the development machine it extends the desktop onto it,
 /// on a laptop that has not seen it before it duplicates the laptop screen onto it, and it can also leave it
@@ -77,6 +77,7 @@ internal sealed class SessionScreen : IDisposable
     private readonly object _gate = new();
     private Task _activation = Task.CompletedTask;
     private WindowMover? _mover;
+    private IntPtr _pendingGame;
     private string? _previousPrimary;
     private volatile bool _closing;
     private bool _ready, _late, _gaveUp, _guardStarted;
@@ -166,6 +167,22 @@ internal sealed class SessionScreen : IDisposable
     public void Dispose() => Close(closeBigPicture: false);
 
     /// <summary>
+    /// Moves the running game's window onto the virtual monitor (when <see cref="DisplayConfig.MoveGameWindows"/>
+    /// is on), now or once the monitor is in use, and focuses it again after the move.
+    /// </summary>
+    public void BringGame(IntPtr hwnd)
+    {
+        WindowMover? mover;
+        lock (_gate)
+        {
+            if (_closing) return;
+            mover = _mover;
+            if (mover is null) _pendingGame = hwnd;
+        }
+        mover?.Bring(hwnd);
+    }
+
+    /// <summary>
     /// Gets the monitor into the desktop as an extension, with the user's monitors untouched, and starts using it.
     /// </summary>
     private void Activate()
@@ -236,6 +253,7 @@ internal sealed class SessionScreen : IDisposable
                     if (primary != name && DisplayModes.SetPrimary(name!, _log)) _previousPrimary = primary;
                 }
                 _mover = new WindowMover(() => _display.Bounds, _config.MoveGameWindows, _log);
+                if (_pendingGame != IntPtr.Zero) _mover.Bring(_pendingGame);
                 _ready = true;
                 late = _late;
             }

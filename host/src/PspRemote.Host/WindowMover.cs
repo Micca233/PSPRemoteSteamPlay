@@ -9,24 +9,22 @@ namespace PspRemote.Host;
 /// <summary>
 /// While a PSP is connected, moves Steam Big Picture and the windows of games Steam starts onto the
 /// virtual monitor. Every window is moved at most once, so one the user drags back stays where it is.
-/// Windows that already existed when the session started are left alone, except Big Picture.
+/// Windows that already existed when the session started are left alone, except Big Picture and the
+/// running game handed to <see cref="Bring"/>.
 /// </summary>
 internal sealed class WindowMover : IDisposable
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>Steam's own processes: their windows are never "game windows".</summary>
-    private static readonly HashSet<string> SteamProcesses = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "steam.exe", "steamwebhelper.exe", "steamservice.exe", "gameoverlayui.exe", "gameoverlayui64.exe",
-        "steamerrorreporter.exe", "steamerrorreporter64.exe", "fossilize_replay.exe", "vrmonitor.exe",
-    };
+    /// <summary>Wait after an (asynchronous) move before focusing the moved game window again.</summary>
+    private static readonly TimeSpan FocusAfterMove = TimeSpan.FromMilliseconds(300);
 
     private readonly Func<Rectangle> _target;
     private readonly bool _moveGames;
     private readonly IPremoLog _log;
     private readonly HashSet<IntPtr> _seen = [];
     private readonly HashSet<IntPtr> _bigPictureSeen = [];
+    private IntPtr _bring;
     private readonly System.Threading.Timer _timer;
     private readonly object _gate = new();
     private bool _disposed;
@@ -39,6 +37,21 @@ internal sealed class WindowMover : IDisposable
         _log = log;
         foreach (IntPtr hwnd in TopLevelWindows()) _seen.Add(hwnd); // pre-existing windows: only Big Picture may move
         _timer = new System.Threading.Timer(_ => Tick(), null, TimeSpan.Zero, Interval);
+    }
+
+    /// <summary>
+    /// Moves the game window <paramref name="hwnd"/> onto the virtual monitor even though it existed before the
+    /// session (once it is no longer minimised), then focuses it again. Nothing happens when game windows are
+    /// not to be moved.
+    /// </summary>
+    public void Bring(IntPtr hwnd)
+    {
+        lock (_gate)
+        {
+            if (_disposed || !_moveGames) return;
+            _bring = hwnd;
+            _seen.Remove(hwnd);
+        }
     }
 
     /// <summary>
@@ -58,7 +71,7 @@ internal sealed class WindowMover : IDisposable
                 if (!area.Contains(new Point((r.Left + r.Right) / 2, (r.Top + r.Bottom) / 2))) continue;
                 GetWindowThreadProcessId(hwnd, out int pid);
                 processes ??= ProcessTable();
-                if (!processes.TryGetValue(pid, out var process) || SteamProcesses.Contains(process.Name) || !DescendsFromSteam(pid, processes)) continue;
+                if (!processes.TryGetValue(pid, out var process) || !GameWindows.IsGameProcess(pid, processes)) continue;
                 ShowWindowAsync(hwnd, SwMinimize);
                 log.Info($"windows: minimised {process.Name} \"{Title(hwnd)}\" before removing the virtual monitor");
             }
@@ -114,19 +127,34 @@ internal sealed class WindowMover : IDisposable
 
             bool bigPicture = (process.Name.Equals("steamwebhelper.exe", StringComparison.OrdinalIgnoreCase)
                 || process.Name.Equals("steam.exe", StringComparison.OrdinalIgnoreCase)) && IsBigPicture(hwnd);
+            bool brought = !bigPicture && hwnd == _bring;
             if (bigPicture)
             {
                 if (!_bigPictureSeen.Add(hwnd)) continue;
             }
-            else if (!_seen.Add(hwnd) || !_moveGames || SteamProcesses.Contains(process.Name) || !DescendsFromSteam(pid, processes))
+            else if (brought)
+            {
+                _bring = IntPtr.Zero;
+                _seen.Add(hwnd);
+            }
+            else if (!_seen.Add(hwnd) || !_moveGames || !GameWindows.IsGameProcess(pid, processes))
             {
                 continue;
             }
 
             if (!GetWindowRect(hwnd, out RECT r)) continue;
             var rect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
-            if (target.Contains(new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2))) continue;
-            Move(hwnd, rect, target, bigPicture ? "Big Picture" : process.Name);
+            bool there = target.Contains(new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2));
+            if (!there) Move(hwnd, rect, target, bigPicture ? "Big Picture" : process.Name);
+            if (brought)
+            {
+                string why = there ? "on the virtual monitor" : "after moving it";
+                _ = Task.Run(() =>
+                {
+                    Thread.Sleep(FocusAfterMove);
+                    GameWindows.Focus(hwnd, why, _log);
+                });
+            }
         }
     }
 
@@ -185,17 +213,6 @@ internal sealed class WindowMover : IDisposable
         return !monitor.IsEmpty && r.Left == monitor.Left && r.Top == monitor.Top && r.Right == monitor.Right && r.Bottom == monitor.Bottom;
     }
 
-    private static bool DescendsFromSteam(int pid, Dictionary<int, (int Parent, string Name)> processes)
-    {
-        var visited = new HashSet<int>();
-        while (processes.TryGetValue(pid, out var p) && visited.Add(pid))
-        {
-            if (p.Name.Equals("steam.exe", StringComparison.OrdinalIgnoreCase)) return true;
-            pid = p.Parent;
-        }
-        return false;
-    }
-
     /// <summary>Bounds of the monitor showing most of the window, read live (WinForms' Screen list goes stale without a message loop).</summary>
     private static Rectangle MonitorBounds(IntPtr hwnd)
     {
@@ -208,27 +225,49 @@ internal sealed class WindowMover : IDisposable
     /// <summary>Visible, not minimised, unowned, not a tool window, not cloaked, larger than a tooltip.</summary>
     private static bool IsCandidate(IntPtr hwnd)
     {
-        if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || GetWindow(hwnd, GwOwner) != IntPtr.Zero) return false;
-        if ((GetWindowLongPtr(hwnd, GwlExStyle).ToInt64() & WsExToolWindow) != 0) return false;
-        if (DwmGetWindowAttribute(hwnd, DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0) return false;
-        return GetWindowRect(hwnd, out RECT r) && r.Right - r.Left >= 160 && r.Bottom - r.Top >= 120;
+        WindowFacts facts = Facts(hwnd);
+        return !facts.Minimized && GameWindows.IsAppWindow(facts);
     }
 
-    private static List<IntPtr> TopLevelWindows()
+    /// <summary>Reads what <see cref="GameWindows"/> judges a window by; an invisible window is not read further.</summary>
+    internal static WindowFacts Facts(IntPtr hwnd)
+    {
+        if (!IsWindowVisible(hwnd)) return new WindowFacts { Handle = hwnd };
+        GetWindowThreadProcessId(hwnd, out int pid);
+        bool minimized = IsIconic(hwnd);
+        bool owned = GetWindow(hwnd, GwOwner) != IntPtr.Zero;
+        bool tool = (GetWindowLongPtr(hwnd, GwlExStyle).ToInt64() & WsExToolWindow) != 0;
+        bool cloaked = DwmGetWindowAttribute(hwnd, DwmwaCloaked, out int value, sizeof(int)) == 0 && value != 0;
+        int width = 0, height = 0;
+        if (minimized)
+        {
+            // A minimised window is a caption-sized stub off screen; judge it by the size it is restored to.
+            var placement = new WINDOWPLACEMENT { length = Marshal.SizeOf<WINDOWPLACEMENT>() };
+            if (GetWindowPlacement(hwnd, ref placement))
+                (width, height) = (placement.NormalRight - placement.NormalLeft, placement.NormalBottom - placement.NormalTop);
+        }
+        else if (GetWindowRect(hwnd, out RECT r))
+        {
+            (width, height) = (r.Right - r.Left, r.Bottom - r.Top);
+        }
+        return new WindowFacts(hwnd, pid, Visible: true, minimized, owned, tool, cloaked, width, height);
+    }
+
+    internal static List<IntPtr> TopLevelWindows()
     {
         var list = new List<IntPtr>();
         EnumWindows((hwnd, _) => { list.Add(hwnd); return true; }, IntPtr.Zero);
         return list;
     }
 
-    private static string Title(IntPtr hwnd)
+    internal static string Title(IntPtr hwnd)
     {
         var text = new StringBuilder(256);
         GetWindowText(hwnd, text, text.Capacity);
         return text.ToString();
     }
 
-    private static Dictionary<int, (int Parent, string Name)> ProcessTable()
+    internal static Dictionary<int, (int Parent, string Name)> ProcessTable()
     {
         var table = new Dictionary<int, (int, string)>();
         IntPtr snapshot = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
