@@ -127,8 +127,8 @@ Run **Other → Run self-test** first. For a bug report, use **Other → Export 
 
 ## License
 
-[CC BY-NC 4.0](LICENSE): free to use, share and modify with attribution, no commercial use. Bundled third-party parts (FFmpeg, ViGEmBus, SudoVDA, Mbed TLS, pspdev libraries) keep their own licenses.
+[GPL-2.0-or-later](LICENSE). The protocol code is ported from Open-RP (GPLv2+), so the project must stay under the GPL. Bundled third-party parts (FFmpeg, ViGEmBus, SudoVDA, Mbed TLS, pspdev libraries) keep their own licenses.
 
-[CC BY-NC 4.0](LICENSE)：注明出处即可使用、分享和修改，禁止商用。随附的第三方组件（FFmpeg、ViGEmBus、SudoVDA、Mbed TLS、pspdev 库）仍按各自的许可证。
+[GPL-2.0-or-later](LICENSE)。协议部分移植自 GPLv2+ 的 Open-RP，所以整个项目必须保持 GPL。随附的第三方组件（FFmpeg、ViGEmBus、SudoVDA、Mbed TLS、pspdev 库）仍按各自的许可证。
 
 [Changelog](docs/CHANGELOG.md)
