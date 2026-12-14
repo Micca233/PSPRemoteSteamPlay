@@ -7,7 +7,7 @@
  * Output: premo_backup.bin  (previous registry values, written once)
  *         pair_log.txt      (one line per registry call)
  *
- * License: GPL-2.0-or-later
+ * License: CC BY-NC 4.0
  */
 #include <pspkernel.h>
 #include <pspdebug.h>

@@ -537,8 +537,8 @@ internal sealed class MainForm : Form
         Add(help);
 
         var about = new Card(L.T("关于", "About"));
-        about.AddNote(L.T($"PSPRemoteSteamPlay {Version}　·　GPL-2.0-or-later\n配置和日志：{_config.ConfigDirectory}",
-            $"PSPRemoteSteamPlay {Version}  ·  GPL-2.0-or-later\nSettings and logs: {_config.ConfigDirectory}"));
+        about.AddNote(L.T($"PSPRemoteSteamPlay {Version}　·　CC BY-NC 4.0\n配置和日志：{_config.ConfigDirectory}",
+            $"PSPRemoteSteamPlay {Version}  ·  CC BY-NC 4.0\nSettings and logs: {_config.ConfigDirectory}"));
         Add(about);
     }
 

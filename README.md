@@ -127,4 +127,8 @@ Run **Other → Run self-test** first. For a bug report, use **Other → Export 
 
 ## License
 
-[GPL-2.0-or-later](LICENSE) · [Changelog](docs/CHANGELOG.md)
+[CC BY-NC 4.0](LICENSE): free to use, share and modify with attribution, no commercial use. Bundled third-party parts (FFmpeg, ViGEmBus, SudoVDA, Mbed TLS, pspdev libraries) keep their own licenses.
+
+[CC BY-NC 4.0](LICENSE)：注明出处即可使用、分享和修改，禁止商用。随附的第三方组件（FFmpeg、ViGEmBus、SudoVDA、Mbed TLS、pspdev 库）仍按各自的许可证。
+
+[Changelog](docs/CHANGELOG.md)
