@@ -7,14 +7,26 @@
 
 PSP_MODULE_INFO("PremoDirect660Go", PSP_MODULE_KERNEL, 0, 1);
 
-#define DIR "ef0:/seplugins/premo_direct/"
+#define GO_DIR "ef0:/seplugins/premo_direct/"
+#define MS_DIR "ms0:/seplugins/premo_direct/"
 #define PREMO_MODULE "premo_plugin_module"
 /* WAN mode (docs/09-wan.md): wan.txt present. The Internet route then goes to this PSP itself (127.0.0.1; premo_wan.prx
  * moves it to the PSP's own Wi-Fi address when loopback is not delivered), where premo_wan.prx answers and carries
- * Remote Play over TLS to the PC's Tailscale Funnel name. */
-#define WAN_CONFIG DIR "wan.txt"
-#define WAN_BRIDGE DIR "premo_wan.prx"
+ * Remote Play over TLS to the PC. */
 #define WAN_MODULE "PremoWan660Go"
+/* The folder this plugin was installed in, set by module_start: the PSP Go's system storage when the plugin is there,
+ * else the Memory Stick (any model, also the M2 card of a PSP Go). wan.txt, host.txt, premo_wan.prx and status.txt live here. */
+static const char *dir = MS_DIR;
+
+static const char *in_dir(char out[64], const char *name)
+{
+    size_t a = strlen(dir), b = strlen(name);
+    if (a + b >= 64) b = 63 - a;
+    memcpy(out, dir, a);
+    memcpy(out + a, name, b);
+    out[a + b] = 0;
+    return out;
+}
 extern const char route_start[], route_direct[], route_home[], route_discovery[],
     route_private_fn[], route_find_fn[], route_selected[], route_searches[], route_host[], route_end[];
 static STMOD_HANDLER previous;
@@ -24,7 +36,8 @@ static char *user_block;
 
 static void status(const char *msg)
 {
-    SceUID fd = sceIoOpen(DIR "status.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0666);
+    char path[64];
+    SceUID fd = sceIoOpen(in_dir(path, "status.txt"), PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0666);
     if (fd >= 0) {
         sceIoWrite(fd, msg, strlen(msg));
         sceIoClose(fd);
@@ -125,7 +138,8 @@ static int wan_loader(SceSize args, void *argp)
     arg[96] = ':';
     for (int i = 0; i < 8; i++) arg[97 + i] = digits[((uintptr_t)user_block >> (28 - 4 * i)) & 15];
     arg[105] = 0;
-    SceUID mod = sceKernelLoadModule(WAN_BRIDGE, 0, &opt);
+    char path[64];
+    SceUID mod = sceKernelLoadModule(in_dir(path, "premo_wan.prx"), 0, &opt);
     if (mod < 0) {
         memset(arg, 0, sizeof(arg));
         status_code("Internet route -> WAN bridge; cannot load premo_wan.prx", mod);
@@ -173,7 +187,8 @@ static void run_thread(const char *name, SceKernelThreadEntry entry, int next_st
 static int read_host(char host[16])
 {
     char buf[32];
-    SceUID fd = sceIoOpen(DIR "host.txt", PSP_O_RDONLY, 0);
+    char path[64];
+    SceUID fd = sceIoOpen(in_dir(path, "host.txt"), PSP_O_RDONLY, 0);
     if (fd < 0) return 0;
     int n = sceIoRead(fd, buf, sizeof(buf));
     sceIoClose(fd);
@@ -201,7 +216,8 @@ static int read_host(char host[16])
 static unsigned jal(uintptr_t dest) { return 0x0c000000u | ((dest >> 2) & 0x03ffffffu); }
 static size_t offset(const char *label) { return (uintptr_t)label - (uintptr_t)route_start; }
 
-/* Stock 05g 6.60 module, SHA-256 c650d6a63f3d986b5a746fcb60b29a9d21abfe051f391279649e0cd31b22f0b4.
+/* Stock 05g 6.60 module, SHA-256 c650d6a63f3d986b5a746fcb60b29a9d21abfe051f391279649e0cd31b22f0b4; the 6.61 module
+ * (b8ddd057a185…) has the same bytes at every site below. Other images fail the checks and stay unchanged.
  * Match the relocated calls AND delay slots before writing any of them. */
 static const struct { unsigned site, target, delay; const char *replacement; } sites[] = {
     {0x4a40, 0x99dc, 0,          route_direct}, /* in-app menu index 0: via Internet */
@@ -236,9 +252,10 @@ static const char *install_route(const SceModule *m)
     if (offset(route_selected) != 8 || offset(route_searches) != 12 || offset(route_host) != 16)
         return "Route layout differs from premo_wan.prx's; unchanged.\n";
     char host[16] = {0};
-    int wan = file_exists(WAN_CONFIG);
+    char path[64];
+    int wan = file_exists(in_dir(path, "wan.txt"));
     if (wan) memcpy(host, "127.0.0.1", 10);
-    else if (!read_host(host)) return "Missing/invalid ef0 host.txt (and no wan.txt); unchanged.\n";
+    else if (!read_host(host)) return "No wan.txt or valid host.txt; Remote Play routes unchanged.\n";
     size_t size = offset(route_end);
     if (!user_block) {
         SceUID id = sceKernelAllocPartitionMemory(PSP_MEMORY_PARTITION_USER, "PremoRoute", PSP_SMEM_Low, size, NULL);
@@ -325,8 +342,10 @@ static int on_start(SceModule *mod)
 int module_start(SceSize args, void *argp)
 {
     (void)args; (void)argp;
-    if (sceKernelGetModel() != PSP_GO || sceKernelDevkitVersion() != 0x06060010) {
-        status("Requires PSP Go (05g), firmware 6.60; unchanged.\n");
+    unsigned fw = (unsigned)sceKernelDevkitVersion();
+    if (file_exists(GO_DIR "premo_direct.prx")) dir = GO_DIR;
+    if (fw != 0x06060010 && fw != 0x06060110) {
+        status_code("Requires firmware 6.60 or 6.61; unchanged. Firmware", (int)fw);
         return 0;
     }
     previous = sctrlHENSetStartModuleHandler(on_start);

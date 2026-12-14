@@ -499,7 +499,7 @@ public sealed class WanSetupTests : IDisposable
         File.WriteAllText(Path.Combine(bundled, "premo_direct.prx"), "x");
         File.WriteAllText(Path.Combine(bundled, "roots.pem"), "y");
 
-        WanExportResult first = WanSetup.Export(config, WanTarget.Funnel(" MyPC.Tail1234.TS.NET. "), psp, bundled);
+        WanExportResult first = WanSetup.Export(config, WanTarget.Funnel(" MyPC.Tail1234.TS.NET. "), psp, PspDevice.Ms0, bundled);
         string wanTxt = Path.Combine(psp, WanSetup.PspRelativeDirectory, WanSetup.PspConfigFileName);
         string[] lines = File.ReadAllText(wanTxt).Split('\n');
         byte[]? key = WanSetup.LoadToken(config);
@@ -509,10 +509,13 @@ public sealed class WanSetupTests : IDisposable
         Assert.Equal(["premo_direct.prx", "roots.pem"], first.Copied);
         Assert.Equal(["premo_wan.prx"], first.Missing);
         Assert.Equal(PluginLineChange.Added, first.Plugins.Change);
+        Assert.Equal("vsh, ms0:/seplugins/premo_direct/premo_direct.prx, on\r\n", File.ReadAllText(Path.Combine(psp, "SEPLUGINS", "PLUGINS.TXT")));
 
-        WanExportResult second = WanSetup.Export(config, WanTarget.Funnel("mypc.tail1234.ts.net"), psp, bundled);
+        WanExportResult second = WanSetup.Export(config, WanTarget.Funnel("mypc.tail1234.ts.net"), psp, PspDevice.Ef0, bundled);
         Assert.False(second.NewKey);
         Assert.Equal(key, WanSetup.LoadToken(config));
+        Assert.Equal(PluginLineChange.Enabled, second.Plugins.Change);
+        Assert.Equal("vsh, ef0:/seplugins/premo_direct/premo_direct.prx, on\r\n", File.ReadAllText(Path.Combine(psp, "SEPLUGINS", "PLUGINS.TXT")));
     }
 
     [Fact]
@@ -525,7 +528,7 @@ public sealed class WanSetupTests : IDisposable
         string bundled = Directory.CreateDirectory(Path.Combine(_root, "bundled")).FullName;
         string directory = Path.Combine(psp, WanSetup.PspRelativeDirectory);
 
-        WanSetup.Export(config, WanSetup.SelfHostedTarget(config), psp, bundled);
+        WanSetup.Export(config, WanSetup.SelfHostedTarget(config), psp, PspDevice.Ef0, bundled);
 
         string[] lines = File.ReadAllText(Path.Combine(directory, WanSetup.PspConfigFileName)).Split('\n');
         Assert.Equal(["psp.example.com", WanGateway.FormatToken(WanSetup.LoadToken(config)!), "7000", WanSetup.CertificateName, ""], lines);
@@ -533,7 +536,7 @@ public sealed class WanSetupTests : IDisposable
         Assert.True(pc.HasPrivateKey);
         Assert.Equal(pc.RawData, X509Certificate2.CreateFromPem(File.ReadAllText(Path.Combine(directory, WanSetup.PspCertificateFileName))).RawData);
 
-        WanSetup.Export(config, WanTarget.Funnel("mypc.tail1234.ts.net"), psp, bundled);
+        WanSetup.Export(config, WanTarget.Funnel("mypc.tail1234.ts.net"), psp, PspDevice.Ef0, bundled);
         Assert.False(File.Exists(Path.Combine(directory, WanSetup.PspCertificateFileName)), "with pc.pem the PSP would refuse Funnel's certificate");
     }
 

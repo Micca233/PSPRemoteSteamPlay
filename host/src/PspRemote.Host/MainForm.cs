@@ -52,7 +52,7 @@ internal sealed class MainForm : Form
             (L.T("画面", "Picture"), L.T("画质、虚拟显示器和采集哪块屏幕", "Quality, virtual monitor and which screen to capture"), BuildPicture),
             (L.T("声音", "Sound"), L.T("PSP 的声音从哪里来", "Where the PSP's sound comes from"), BuildSound),
             (L.T("手柄", "Controller"), L.T("PSP 的按键怎么变成电脑上的手柄", "How the PSP's buttons become a controller on the PC"), BuildPad),
-            (L.T("经由互联网", "Internet"), L.T("PSP Go 在外面也能连回这台电脑", "Connect a PSP Go back to this PC from anywhere"), BuildInternet),
+            (L.T("经由互联网", "Internet"), L.T("PSP 在外面也能连回这台电脑", "Connect a PSP back to this PC from anywhere"), BuildInternet),
             (L.T("其它", "Other"), L.T("界面语言、开机自启、自检和诊断信息", "Language, start with Windows, self-test and diagnostics"), BuildOther),
         ];
 
@@ -405,14 +405,22 @@ internal sealed class MainForm : Form
                 "While SELECT is held, the other buttons use a second mapping, for buttons the PSP does not have (user guide section 5)."));
         buttons.AddButtons(new ActionButton(L.T("按键映射…", "Button mapping…"), () => _actions.EditPadMapping(this)));
         Add(buttons);
+
+        var plugin = new Card(L.T("PSP 插件", "PSP plugin"),
+            L.T("让 PSP 上的每次按下、松开都立刻送到电脑（关闭远程遥控按键连接上的 Nagle 延迟），在家里的局域网也有用。「经由互联网」用的也是同一个插件。",
+                "Makes every button press and release on the PSP reach the PC at once (turns off Nagle on Remote Play's button connection); useful on the home network too. \"Via Internet\" uses the same plugin."));
+        plugin.AddButtons(new ActionButton(L.T("安装或更新 PSP 插件…", "Install or update PSP plugin…"), () => _actions.InstallPspPlugin(this)));
+        plugin.AddNote(L.T("需要系统 6.60 / 6.61 和 ARK 的任意型号 PSP。先把 PSP 用 USB 连上电脑；会写入 seplugins/premo_direct/premo_direct.prx，并在 ARK 的 PLUGINS.TXT 里启用。",
+            "Any PSP model on firmware 6.60 / 6.61 with ARK. Connect the PSP by USB first; this writes seplugins/premo_direct/premo_direct.prx and enables it in ARK's PLUGINS.TXT."));
+        Add(plugin);
     }
 
     private void BuildInternet()
     {
         WanMode view = _wanView ?? _config.Wan.Mode;
         var choice = new Card(L.T("在外面玩：经由互联网连接", "Play away from home: Via Internet"),
-            L.T("PSP Go（系统 6.60 + ARK-5）在外面连任意 Wi-Fi，直接点「经由互联网连接」就能连回这台电脑，不需要 PSN。先选一种把这台电脑接到公网的方式：",
-                "A PSP Go (firmware 6.60 + ARK-5) on any Wi-Fi can connect back to this PC with \"Via Internet\", no PSN needed. First choose how this PC is reached from the internet:"));
+            L.T("PSP（系统 6.60 / 6.61 + ARK）在外面连任意 Wi-Fi，直接点「经由互联网连接」就能连回这台电脑，不需要 PSN。先选一种把这台电脑接到公网的方式：",
+                "A PSP (firmware 6.60 / 6.61 + ARK) on any Wi-Fi can connect back to this PC with \"Via Internet\", no PSN needed. First choose how this PC is reached from the internet:"));
         choice.AddChoice(null, [(L.T("Tailscale Funnel（推荐）", "Tailscale Funnel (recommended)"), WanMode.Funnel),
                 (L.T("内网穿透（frp、SSH、穿透服务）", "TCP tunnel (frp, SSH, tunnel service)"), WanMode.SelfHosted),
                 (L.T("公网地址（家里有公网 IP）", "Public address (public IP at home)"), WanMode.PublicAddress)],
@@ -467,9 +475,9 @@ internal sealed class MainForm : Form
             Button(L.T("一键设置并导入到 PSP", "One-click setup and import to PSP"), b => Run(b, () => _actions.SetUpWanAsync(this, enableFunnel: true)), primary: true, enabled: !busy),
             Button(L.T("只导入到 PSP", "Import to PSP only"), b => Run(b, () => _actions.SetUpWanAsync(this, enableFunnel: false)), enabled: !busy),
             Button(L.T("关闭 Funnel", "Turn off Funnel"), b => Run(b, () => _actions.DisableFunnelAsync(this)), enabled: !busy));
-        funnel.AddNote(L.T("一键设置会：开启 Tailscale Funnel（公网的 443 端口只转发到本程序的网关，没有密钥的连接直接断开）→ 找到 USB 连接的 PSP Go，" +
+        funnel.AddNote(L.T("一键设置会：开启 Tailscale Funnel（公网的 443 端口只转发到本程序的网关，没有密钥的连接直接断开）→ 找到 USB 连接的 PSP，" +
                            "写入密钥和插件，并在 ARK 的 PLUGINS.TXT 里启用插件 → 打开电脑端网关。每一步都会先问你。",
-                           "One-click setup: turns on Tailscale Funnel (public port 443 forwards only to this program's gateway; connections without the key are dropped) → finds the PSP Go on USB, " +
+                           "One-click setup: turns on Tailscale Funnel (public port 443 forwards only to this program's gateway; connections without the key are dropped) → finds the PSP on USB, " +
                            "writes the key and plugins, enables the plugin in ARK's PLUGINS.TXT → opens the PC gateway. Every step asks you first."));
         Add(funnel);
     }

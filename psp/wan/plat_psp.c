@@ -60,7 +60,17 @@ int plat_thread_start(const char *name, void (*fn)(void *), void *arg, int stack
     return 0;
 }
 
-const char *plat_dir(void) { return "ef0:/seplugins/premo_direct/"; }
+/* The folder this module was loaded from, like premo_direct.prx finds it: PSP Go system storage, else the Memory Stick. */
+const char *plat_dir(void)
+{
+    static const char *dir;
+    if (!dir) {
+        SceIoStat st;
+        dir = sceIoGetstat("ef0:/seplugins/premo_direct/premo_wan.prx", &st) >= 0 ? "ef0:/seplugins/premo_direct/"
+                                                                               : "ms0:/seplugins/premo_direct/";
+    }
+    return dir;
+}
 uint16_t plat_local_port(void) { return 9293; }
 
 int plat_net_ready(void)

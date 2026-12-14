@@ -4,7 +4,7 @@
 # Also leaves a runnable copy in build/publish (exe + ffmpeg/ + drivers/ + psp/).
 # Usage: powershell -ExecutionPolicy Bypass -File tools/package.ps1
 # This file is ASCII only on purpose: Windows PowerShell 5.1 reads BOM-less scripts as ANSI.
-param([string]$Version = '0.3.3')
+param([string]$Version = '0.3.4')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.IO.Compression.FileSystem

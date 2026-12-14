@@ -134,11 +134,23 @@ internal static class Program
     private static int RunWanPair(string[] args)
     {
         TextWriter output = ConsoleAttach.OpenOutput() ?? TextWriter.Null;
-        if (args.Length != 3)
+        if (args.Length is < 3 or > 4)
         {
-            output.WriteLine(L.T($"用法：PspRemoteHost.exe {WanSetup.PairArgument} <电脑的 Tailscale 名称，如 mypc.tail1234.ts.net> <PSP Go 内置存储的根目录，如 F:\\>",
-                $"usage: PspRemoteHost.exe {WanSetup.PairArgument} <this PC's Tailscale name, e.g. mypc.tail1234.ts.net> <root of the PSP Go's system storage, e.g. F:\\>"));
+            output.WriteLine(L.T($"用法：PspRemoteHost.exe {WanSetup.PairArgument} <电脑的 Tailscale 名称，如 mypc.tail1234.ts.net> <PSP 存储的根目录，如 F:\\> [ef0|ms0]\n" +
+                                 "  ef0 = PSP Go 主机内存，ms0 = 记忆棒；不写时按这个存储里 PLUGINS.TXT 的路径猜，猜不出就用 ms0",
+                $"usage: PspRemoteHost.exe {WanSetup.PairArgument} <this PC's Tailscale name, e.g. mypc.tail1234.ts.net> <root of the PSP storage, e.g. F:\\> [ef0|ms0]\n" +
+                "  ef0 = PSP Go system storage, ms0 = Memory Stick; when omitted, guessed from the paths in that storage's PLUGINS.TXT, else ms0"));
             return ExitUsage;
+        }
+        PspDevice? device = null;
+        if (args.Length == 4)
+        {
+            if (!PspStorage.TryParseDevice(args[3], out PspDevice parsed))
+            {
+                output.WriteLine(L.T($"「{args[3]}」不是 ef0 或 ms0", $"\"{args[3]}\" is not ef0 or ms0"));
+                return ExitUsage;
+            }
+            device = parsed;
         }
         try
         {
@@ -147,7 +159,10 @@ internal static class Program
             if (config.IsNew)
                 output.WriteLine(L.T("注意：这台电脑还没有和 PSP 配对过。先按使用说明在局域网里配对一次，否则 PSP 不认这台主机。",
                     "Note: this PC has never been paired with a PSP. Pair once on the local network first (see the user guide), or the PSP will not accept this host."));
-            WanExportResult r = WanSetup.Export(config, WanTarget.Funnel(args[1]), args[2]);
+            string root = args[2];
+            device ??= PspStorage.GuessDeviceAt(root);
+            output.WriteLine(L.T($"PSP 存储：{root}（{PspStorage.Name(device.Value)}）", $"PSP storage: {root} ({PspStorage.Name(device.Value)})"));
+            WanExportResult r = WanSetup.Export(config, WanTarget.Funnel(args[1]), root, device.Value);
             string file = Path.Combine(r.Directory, WanSetup.PspConfigFileName);
             output.WriteLine(r.NewKey ? L.T($"已写入 {file}（新生成的密钥）", $"Wrote {file} (new key)") : L.T($"已写入 {file}（沿用这台电脑已有的密钥）", $"Wrote {file} (this PC's existing key)"));
             string separator = L.T("、", ", ");

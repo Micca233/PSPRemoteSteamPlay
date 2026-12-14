@@ -578,28 +578,34 @@ internal sealed class HostActions
         }
     }
 
-    /// <summary>Finds the PSP (asking when there are several), writes the route to it and tells the user what happened.</summary>
-    private void ExportToPsp(IWin32Window owner, WanTarget target, StringBuilder text, string retryButton)
+    /// <summary>
+    /// Finds the PSP drives and asks which one gets the plugin and what the PSP calls it. No drive: tells the user to
+    /// connect the PSP and click <paramref name="retryButton"/> again (after <paramref name="text"/>).
+    /// </summary>
+    /// <returns>Null when no PSP was found or the user cancelled.</returns>
+    private static (PspDrive Drive, PspDevice Device)? ChoosePsp(IWin32Window owner, StringBuilder text, string retryButton)
     {
         IReadOnlyList<PspDrive> drives = PspStorage.Find();
-        PspDrive? drive = drives.Count switch { 0 => null, 1 => drives[0], _ => PickDrive(owner, drives) };
-        if (drive is null && drives.Count > 1) return; // the picker was cancelled
-        if (drive is null)
-        {
-            text.AppendLine();
-            text.Append(L.T($"没有找到 PSP。把 PSP Go 用 USB 连上电脑（PSP 上「设定 → USB 连接」），然后再点一次「{retryButton}」。",
-                $"No PSP found. Connect the PSP Go to the PC by USB (on the PSP: \"Settings → USB Connection\"), then click \"{retryButton}\" again."));
-            Info(owner, text.ToString());
-            return;
-        }
+        if (drives.Count > 0) return PspDrivePicker.Ask(owner, drives);
+        if (text.Length > 0) text.AppendLine();
+        text.Append(L.T($"没有找到 PSP。把 PSP 用 USB 连上电脑（PSP 上「设定 → USB 连接」），然后再点一次「{retryButton}」。",
+            $"No PSP found. Connect the PSP to the PC by USB (on the PSP: \"Settings → USB Connection\"), then click \"{retryButton}\" again."));
+        Info(owner, text.ToString());
+        return null;
+    }
 
-        WanExportResult r = WanSetup.Export(_config, target, drive.Root);
+    /// <summary>Finds the PSP (asking which storage), writes the route to it and tells the user what happened.</summary>
+    private void ExportToPsp(IWin32Window owner, WanTarget target, StringBuilder text, string retryButton)
+    {
+        if (ChoosePsp(owner, text, retryButton) is not (PspDrive drive, PspDevice device)) return;
+
+        WanExportResult r = WanSetup.Export(_config, target, drive.Root, device);
         bool own = target.CertificatePem is not null;
         _log.Info($"wan: exported to {r.Directory} for {target.Host}:{target.Port} with {(own ? "the PC's own certificate" : "public certificates")} " +
                   $"({(r.NewKey ? "new key" : "existing key")}; copied {string.Join(", ", r.Copied)};" +
-                  $"{(r.Missing.Count > 0 ? $" missing {string.Join(", ", r.Missing)};" : "")} PLUGINS.TXT {r.Plugins.Change} in {r.Plugins.File})");
+                  $"{(r.Missing.Count > 0 ? $" missing {string.Join(", ", r.Missing)};" : "")} PLUGINS.TXT {r.Plugins.Change} in {r.Plugins.File} for {PspStorage.Name(device)})");
         string written = string.Join(L.T("、", ", "), new[] { WanSetup.PspConfigFileName }.Concat(own ? [WanSetup.PspCertificateFileName] : []).Concat(r.Copied));
-        text.AppendLine(L.T($"已写入 PSP（{drive.Root}）：{written}", $"Written to the PSP ({drive.Root}): {written}"));
+        text.AppendLine(L.T($"已写入 PSP（{drive.Root}，{PspStorage.Name(device)}）：{written}", $"Written to the PSP ({drive.Root}, {PspStorage.Name(device)}): {written}"));
         if (r.Missing.Count > 0) text.AppendLine(L.T($"发布包里缺少 {string.Join("、", r.Missing)}，需要手动复制到 {r.Directory}",
             $"The release package is missing {string.Join(", ", r.Missing)}; copy it to {r.Directory} manually"));
         text.AppendLine(WanSetup.Describe(r.Plugins));
@@ -608,6 +614,44 @@ internal sealed class HostActions
             "On the PSP: exit USB Connection, restart the PSP (or restart VSH in ARK), connect to an outside Wi-Fi, and choose \"Remote Play → Via Internet\"."));
         text.Append(L.T("在家里请继续用「经由私人网络连接」。", "At home, keep using \"Via Private Network\"."));
         Info(owner, text.ToString());
+    }
+
+    /// <summary>
+    /// Copies premo_direct.prx to the chosen PSP storage and enables it in ARK's PLUGINS.TXT: Remote Play's button connection
+    /// then sends every press and release at once (Nagle off). Leaves wan.txt, pc.pem and host.txt alone.
+    /// </summary>
+    public void InstallPspPlugin(IWin32Window owner)
+    {
+        string retry = L.T("安装或更新 PSP 插件…", "Install or update PSP plugin…");
+        string source = Path.Combine(WanSetup.BundledDirectory, PspStorage.PluginFileName);
+        if (!File.Exists(source))
+        {
+            _log.Info($"psp plugin: {source} is missing");
+            Warn(owner, L.T($"发布包里缺少 PSP 插件：\n{source}\n\n请重新下载完整的发布包。", $"The PSP plugin is missing from the release package:\n{source}\n\nDownload the complete release package again."));
+            return;
+        }
+        if (ChoosePsp(owner, new StringBuilder(), retry) is not (PspDrive drive, PspDevice device)) return;
+        try
+        {
+            string directory = Path.Combine(drive.Root, WanSetup.PspRelativeDirectory);
+            Directory.CreateDirectory(directory);
+            string target = Path.Combine(directory, PspStorage.PluginFileName);
+            File.Copy(source, target, overwrite: true);
+            PluginLineResult plugins = PspStorage.EnsurePluginLine(drive.Root, device);
+            _log.Info($"psp plugin: copied to {target}; PLUGINS.TXT {plugins.Change} in {plugins.File} for {PspStorage.Name(device)}");
+            Info(owner, L.T($"已写入 PSP（{drive.Root}，{PspStorage.Name(device)}）：{target}\n{WanSetup.Describe(plugins)}\n\n" +
+                            "接下来：\n1. 在 PSP 上退出 USB 连接。\n2. 重启 PSP（或在 ARK 菜单里重启 VSH），让插件生效。\n" +
+                            "3. 打开一次「远程遥控」后，seplugins/premo_direct/status.txt 的第二行应是 Pad: Nagle off：按键会立刻送到电脑。",
+                            $"Written to the PSP ({drive.Root}, {PspStorage.Name(device)}): {target}\n{WanSetup.Describe(plugins)}\n\n" +
+                            "Next:\n1. Exit USB Connection on the PSP.\n2. Restart the PSP (or restart VSH from the ARK menu) so the plugin loads.\n" +
+                            "3. After opening \"Remote Play\" once, the second line of seplugins/premo_direct/status.txt should read Pad: Nagle off: button presses reach the PC at once."));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _log.Info($"psp plugin: install to {drive.Root} failed: {e.Message}");
+            Error(owner, L.T($"写入失败：{e.Message}\n\n请确认 PSP 处于 USB 连接模式，并且记忆棒没有写保护。",
+                $"Write failed: {e.Message}\n\nMake sure the PSP is in USB Connection mode and the Memory Stick isn't write-protected."));
+        }
     }
 
     /// <returns>False when the user declined.</returns>
@@ -709,12 +753,6 @@ internal sealed class HostActions
         {
             throw new WanSetupError(L.T($"无法运行 {cli}：{e.Message}", $"Can't run {cli}: {e.Message}"));
         }
-    }
-
-    private static PspDrive? PickDrive(IWin32Window owner, IReadOnlyList<PspDrive> drives)
-    {
-        using var picker = new PspDrivePicker(drives);
-        return picker.ShowDialog(owner) == DialogResult.OK && picker.SelectedIndex >= 0 ? drives[picker.SelectedIndex] : null;
     }
 
     private static string GatewayLine(bool running) =>

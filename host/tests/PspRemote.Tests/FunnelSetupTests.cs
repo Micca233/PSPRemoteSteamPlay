@@ -71,9 +71,18 @@ public sealed class PspStorageTests : IDisposable
     [Fact]
     public void CreatesThePluginsFile()
     {
-        PluginLineResult r = PspStorage.EnsurePluginLine(_root);
+        PluginLineResult r = PspStorage.EnsurePluginLine(_root, PspDevice.Ef0);
         Assert.Equal(PluginLineChange.Added, r.Change);
-        Assert.Equal(PspStorage.PluginLine + "\r\n", File.ReadAllText(Main));
+        Assert.Equal("vsh, ef0:/seplugins/premo_direct/premo_direct.prx, on\r\n", File.ReadAllText(Main));
+    }
+
+    [Fact]
+    public void AddsTheMemoryStickLine()
+    {
+        PluginLineResult r = PspStorage.EnsurePluginLine(_root, PspDevice.Ms0);
+        Assert.Equal(PluginLineChange.Added, r.Change);
+        Assert.Equal("vsh, ms0:/seplugins/premo_direct/premo_direct.prx, on", r.Line);
+        Assert.Equal(r.Line + "\r\n", File.ReadAllText(Main));
     }
 
     [Fact]
@@ -84,9 +93,9 @@ public sealed class PspStorageTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(Main)!);
         File.WriteAllBytes(Main, original);
 
-        Assert.Equal(PluginLineChange.Added, PspStorage.EnsurePluginLine(_root).Change);
+        Assert.Equal(PluginLineChange.Added, PspStorage.EnsurePluginLine(_root, PspDevice.Ms0).Change);
 
-        byte[] expected = [.. original, (byte)'\n', .. Encoding.ASCII.GetBytes(PspStorage.PluginLine + "\n")];
+        byte[] expected = [.. original, (byte)'\n', .. Encoding.ASCII.GetBytes(PspStorage.PluginLine(PspDevice.Ms0) + "\n")];
         Assert.Equal(expected, File.ReadAllBytes(Main));
         Assert.Equal(original, File.ReadAllBytes(Main + ".bak"));
     }
@@ -96,7 +105,7 @@ public sealed class PspStorageTests : IDisposable
     {
         string text = "VSH, EF0:/SEPLUGINS/PREMO_DIRECT/premo_direct.prx, enabled\r\n";
         Write(Main, text);
-        Assert.Equal(PluginLineChange.AlreadyEnabled, PspStorage.EnsurePluginLine(_root).Change);
+        Assert.Equal(PluginLineChange.AlreadyEnabled, PspStorage.EnsurePluginLine(_root, PspDevice.Ef0).Change);
         Assert.Equal(text, File.ReadAllText(Main));
         Assert.False(File.Exists(Main + ".bak"));
     }
@@ -105,15 +114,26 @@ public sealed class PspStorageTests : IDisposable
     public void SwitchesOnADisabledLineInPlace()
     {
         Write(Main, "game, ms0:/a.prx, on\r\nvsh, ef0:/seplugins/premo_direct/premo_direct.prx, off\r\nvsh, ms0:/b.prx, on\r\n");
-        Assert.Equal(PluginLineChange.Enabled, PspStorage.EnsurePluginLine(_root).Change);
-        Assert.Equal($"game, ms0:/a.prx, on\r\n{PspStorage.PluginLine}\r\nvsh, ms0:/b.prx, on\r\n", File.ReadAllText(Main));
+        Assert.Equal(PluginLineChange.Enabled, PspStorage.EnsurePluginLine(_root, PspDevice.Ef0).Change);
+        Assert.Equal($"game, ms0:/a.prx, on\r\n{PspStorage.PluginLine(PspDevice.Ef0)}\r\nvsh, ms0:/b.prx, on\r\n", File.ReadAllText(Main));
+    }
+
+    [Fact]
+    public void SwitchesALineForTheOtherDeviceInPlace()
+    {
+        string original = "game, ms0:/a.prx, on\nvsh, ef0:/seplugins/premo_direct/premo_direct.prx, on\nvsh, ms0:/b.prx, on\n";
+        Write(Main, original);
+        PluginLineResult r = PspStorage.EnsurePluginLine(_root, PspDevice.Ms0);
+        Assert.Equal(PluginLineChange.Enabled, r.Change);
+        Assert.Equal("game, ms0:/a.prx, on\nvsh, ms0:/seplugins/premo_direct/premo_direct.prx, on\nvsh, ms0:/b.prx, on\n", File.ReadAllText(Main));
+        Assert.Equal(original, File.ReadAllText(Main + ".bak"));
     }
 
     [Fact]
     public void ALineInArksOwnCopyCounts()
     {
         Write(ArkFile, "vsh, ef0:/seplugins/premo_direct/premo_direct.prx, on\n");
-        PluginLineResult r = PspStorage.EnsurePluginLine(_root);
+        PluginLineResult r = PspStorage.EnsurePluginLine(_root, PspDevice.Ef0);
         Assert.Equal(PluginLineChange.AlreadyEnabled, r.Change);
         Assert.Equal(ArkFile, r.File);
         Assert.False(File.Exists(Main), "a second line would make ARK load the plugin twice");
@@ -122,9 +142,28 @@ public sealed class PspStorageTests : IDisposable
     [Fact]
     public void TheDriveThatHadThePluginComesFirst()
     {
-        var plain = new PspDrive(@"E:\", "", 32_000_000_000, false, false);
-        var ark = new PspDrive(@"F:\", "", 16_000_000_000, false, true);
-        var plugin = new PspDrive(@"G:\", "", 16_000_000_000, true, true);
+        var plain = new PspDrive(@"E:\", "", 32_000_000_000, false, false, PspDevice.Ms0);
+        var ark = new PspDrive(@"F:\", "", 16_000_000_000, false, true, PspDevice.Ms0);
+        var plugin = new PspDrive(@"G:\", "", 16_000_000_000, true, true, PspDevice.Ef0);
         Assert.Equal([plugin, ark, plain], PspStorage.Rank([plain, plugin, ark]));
+    }
+
+    [Theory]
+    [InlineData("vsh, ef0:/seplugins/a.prx, on\r\ngame, ef0:/seplugins/b.prx, on\r\n", "", "ef0")]
+    [InlineData("vsh, ms0:/seplugins/a.prx, on\ngame, ms0:/seplugins/b.prx, 1\n", "", "ms0")]
+    [InlineData("vsh, ms0:/seplugins/a.prx, on\n", "game, ef0:/seplugins/b.prx, on\nvsh, ef0:/seplugins/c.prx, on\n", "ef0")]
+    [InlineData("vsh, ef0:/seplugins/a.prx, on\nvsh, ef0:/seplugins/b.prx, on\nvsh, MS0:/SEPLUGINS/PREMO_DIRECT/premo_direct.prx, off\n", "", "ms0")]
+    [InlineData("game, ms0:/a.prx, on\n", "vsh, ef0:/seplugins/premo_direct/premo_direct.prx, on\n", "ef0")]
+    [InlineData("", "", "ms0")]
+    [InlineData("# vsh, ef0:/seplugins/a.prx, on\n", "", "ms0")]
+    public void GuessesTheDeviceFromThePluginPaths(string seplugins, string ark, string expected) =>
+        Assert.Equal(expected, PspStorage.Name(PspStorage.GuessDevice([seplugins, ark])));
+
+    [Fact]
+    public void ProbeReadsBothPluginsFiles()
+    {
+        Write(ArkFile, "vsh, ef0:/seplugins/x.prx, on\n");
+        Assert.Equal(PspDevice.Ef0, PspStorage.Probe(_root, "", 0).GuessedDevice);
+        Assert.Equal(PspDevice.Ms0, PspStorage.Probe(Directory.CreateDirectory(Path.Combine(_root, "empty")).FullName, "", 0).GuessedDevice);
     }
 }

@@ -5,7 +5,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>PspRemoteHost</AssemblyName>
     <RootNamespace>PspRemote.Host</RootNamespace>
-    <Version>0.3.3</Version>
+    <Version>0.3.4</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>12</LangVersion>

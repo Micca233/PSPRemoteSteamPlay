@@ -116,7 +116,7 @@ static void write_status(void)
 
     FILE *f = fopen(path, "w");
     if (!f) return;
-    fprintf(f, "PremoWan 0.3.1\nstate: %s\nserver: %s port %u -> %u.%u.%u.%u (%s)\n", state,
+    fprintf(f, "PremoWan 0.3.4\nstate: %s\nserver: %s port %u -> %u.%u.%u.%u (%s)\n", state,
             g_cfg.host[0] ? g_cfg.host : "-", (unsigned)g_cfg.port, (unsigned)(ip >> 24), (unsigned)(ip >> 16 & 255),
             (unsigned)(ip >> 8 & 255), (unsigned)(ip & 255), g_cfg.pinned ? "the PC's own certificate" : "public certificate");
     fprintf(f, "host answer cached: %s\nsearches: %u seen, %u answered (Remote Play searches %s)\n", resp ? "yes" : "no",

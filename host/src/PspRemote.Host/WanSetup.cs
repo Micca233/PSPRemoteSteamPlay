@@ -47,7 +47,10 @@ internal static class WanSetup
     public const string PspConfigFileName = "wan.txt";
     public const string PspCertificateFileName = "pc.pem";
     public const string FunnelCommand = "tailscale funnel --bg --tls-terminated-tcp=443 tcp://127.0.0.1:19294";
-    public static readonly string[] PluginFiles = ["premo_direct.prx", "premo_wan.prx", "roots.pem"];
+    public static readonly string[] PluginFiles = [PspStorage.PluginFileName, "premo_wan.prx", "roots.pem"];
+
+    /// <summary>The plugin files in the release package.</summary>
+    public static string BundledDirectory => Path.Combine(AppContext.BaseDirectory, "psp", PspRelativeDirectory);
 
     public static string KeyPath(HostConfig config) => Path.Combine(config.ConfigDirectory, KeyFileName);
     public static string CertificatePath(HostConfig config) => Path.Combine(config.ConfigDirectory, CertificateFileName);
@@ -151,13 +154,14 @@ internal static class WanSetup
 
     /// <summary>
     /// Creates the key on first use, writes wan.txt (and pc.pem for a self-hosted route, removing a stale one otherwise),
-    /// copies the plugin files to the PSP and makes ARK load the plugin.
+    /// copies the plugin files to the PSP and makes ARK load the plugin from <paramref name="device"/>.
     /// </summary>
-    /// <param name="pspRoot">Root of the PSP Go's internal storage in USB mode, e.g. "F:\".</param>
+    /// <param name="pspRoot">Root of the PSP storage in USB mode, e.g. "F:\".</param>
+    /// <param name="device">What the PSP calls that storage: ef0 (PSP Go system storage) or ms0 (Memory Stick).</param>
     /// <param name="bundledDirectory">Where the plugin files are; defaults to the copy in the release package.</param>
     /// <exception cref="DirectoryNotFoundException">The PSP root does not exist.</exception>
     /// <exception cref="IOException">A file cannot be written.</exception>
-    public static WanExportResult Export(HostConfig config, WanTarget target, string pspRoot, string? bundledDirectory = null)
+    public static WanExportResult Export(HostConfig config, WanTarget target, string pspRoot, PspDevice device, string? bundledDirectory = null)
     {
         if (!Directory.Exists(pspRoot)) throw new DirectoryNotFoundException($"{pspRoot} does not exist (is the PSP in USB mode?)");
 
@@ -172,7 +176,7 @@ internal static class WanSetup
         if (target.CertificatePem is not null) File.WriteAllText(pinned, target.CertificatePem + "\n", Encoding.ASCII);
         else File.Delete(pinned); // with pc.pem the PSP would refuse Funnel's public certificate
 
-        string bundled = bundledDirectory ?? Path.Combine(AppContext.BaseDirectory, "psp", PspRelativeDirectory);
+        string bundled = bundledDirectory ?? BundledDirectory;
         var copied = new List<string>();
         var missing = new List<string>();
         foreach (string file in PluginFiles)
@@ -186,15 +190,15 @@ internal static class WanSetup
             File.Copy(source, Path.Combine(directory, file), overwrite: true);
             copied.Add(file);
         }
-        PluginLineResult plugins = PspStorage.EnsurePluginLine(pspRoot);
+        PluginLineResult plugins = PspStorage.EnsurePluginLine(pspRoot, device);
         return new WanExportResult(directory, newKey, copied, missing, plugins);
     }
 
     /// <summary>One line per PLUGINS.TXT outcome, for messages.</summary>
     public static string Describe(PluginLineResult r) => r.Change switch
     {
-        PluginLineChange.AlreadyEnabled => L.T($"{r.File} 里已经启用了插件", $"The plugin is already enabled in {r.File}"),
-        PluginLineChange.Enabled => L.T($"已在 {r.File} 里启用插件（原文件备份为 PLUGINS.TXT.bak）", $"Enabled the plugin in {r.File} (original backed up as PLUGINS.TXT.bak)"),
-        _ => L.T($"已在 {r.File} 里添加：{PspStorage.PluginLine}", $"Added to {r.File}: {PspStorage.PluginLine}"),
+        PluginLineChange.AlreadyEnabled => L.T($"{r.File} 里已经启用了插件：{r.Line}", $"The plugin is already enabled in {r.File}: {r.Line}"),
+        PluginLineChange.Enabled => L.T($"已在 {r.File} 里启用插件：{r.Line}（原文件备份为 PLUGINS.TXT.bak）", $"Enabled the plugin in {r.File}: {r.Line} (original backed up as PLUGINS.TXT.bak)"),
+        _ => L.T($"已在 {r.File} 里添加：{r.Line}", $"Added to {r.File}: {r.Line}"),
     };
 }
